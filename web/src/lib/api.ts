@@ -1,0 +1,174 @@
+import type {
+  Client,
+  Diff,
+  FetchLog,
+  Format,
+  Group,
+  MemberRef,
+  NodeItem,
+  NodeKind,
+  Overview,
+  Preview,
+  Source,
+  Traffic,
+} from "./types";
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 45_000);
+  try {
+    const response = await fetch(path, {
+      credentials: "include",
+      ...init,
+      signal: controller.signal,
+      headers: init.body
+        ? { "content-type": "application/json", ...init.headers }
+        : init.headers,
+    });
+    if (response.status === 401) {
+      window.dispatchEvent(new Event("subhub:unauthorized"));
+      throw new ApiError(401, "登录状态已失效");
+    }
+    if (!response.ok) {
+      let message = `HTTP ${response.status}`;
+      try {
+        const data = (await response.json()) as { error?: string };
+        if (data.error) message = data.error;
+      } catch {
+        // 保留 HTTP 状态作为错误信息
+      }
+      throw new ApiError(response.status, message);
+    }
+    return (await response.json()) as T;
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new ApiError(408, "请求超时，请重试");
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+const json = (method: string, value?: unknown): RequestInit => ({
+  method,
+  body: value === undefined ? undefined : JSON.stringify(value),
+});
+
+export interface SourceInput {
+  name: string;
+  url?: string;
+  ua: string;
+  refreshMin: number;
+  namePrefix?: string;
+  renameTemplate?: string;
+  enabled?: number;
+}
+
+export interface ManualNodeInput {
+  name: string;
+  type: string;
+  params: Record<string, unknown>;
+  enabled?: number;
+  sort?: number;
+}
+
+export const api = {
+  login: (password: string) => request<{ ok: boolean }>("/api/login", json("POST", { password })),
+  logout: () => request<{ ok: boolean }>("/api/logout", json("POST")),
+  overview: () => request<Overview>("/api/overview"),
+
+  sources: () => request<{ ok: boolean; sources: Source[] }>("/api/sources"),
+  createSource: (value: SourceInput) =>
+    request<{ ok: boolean; id: string; diff: Diff }>("/api/sources", json("POST", value)),
+  updateSource: (id: string, value: Partial<SourceInput>) =>
+    request<{ ok: boolean }>(`/api/sources/${id}`, json("PATCH", value)),
+  refreshSource: (id: string) =>
+    request<{ ok: boolean; diff: Diff }>(`/api/sources/${id}/refresh`, json("POST")),
+  deleteSource: (id: string) => request<{ ok: boolean }>(`/api/sources/${id}`, json("DELETE")),
+
+  nodes: () => request<{ ok: boolean; nodes: NodeItem[] }>("/api/nodes"),
+  overrideNode: (
+    kind: NodeKind,
+    id: string,
+    value: {
+      nameOverride?: string | null;
+      enabled?: number | null;
+      sortWeight?: number | null;
+      paramsPatch?: string | null;
+    },
+  ) => request<{ ok: boolean }>(`/api/nodes/${kind}/${id}`, json("PATCH", value)),
+  clearOverride: (id: string) =>
+    request<{ ok: boolean }>(`/api/nodes/source_node/${id}`, json("DELETE")),
+  createManualNode: (value: ManualNodeInput) =>
+    request<{ ok: boolean; id: string }>("/api/nodes/manual", json("POST", value)),
+  updateManualNode: (id: string, value: Partial<ManualNodeInput>) =>
+    request<{ ok: boolean }>(`/api/nodes/manual/${id}`, json("PATCH", value)),
+  deleteManualNode: (id: string) =>
+    request<{ ok: boolean }>(`/api/nodes/manual/${id}`, json("DELETE")),
+
+  groups: () => request<{ ok: boolean; groups: Group[] }>("/api/groups"),
+  createGroup: (value: { name: string; type: string; params?: Record<string, unknown> }) =>
+    request<{ ok: boolean; id: string }>("/api/groups", json("POST", value)),
+  updateGroup: (
+    id: string,
+    value: Partial<{ name: string; type: string; params: Record<string, unknown>; enabled: number; sort: number }>,
+  ) => request<{ ok: boolean }>(`/api/groups/${id}`, json("PATCH", value)),
+  deleteGroup: (id: string) => request<{ ok: boolean }>(`/api/groups/${id}`, json("DELETE")),
+  setMembers: (id: string, members: MemberRef[]) =>
+    request<{ ok: boolean }>(`/api/groups/${id}/members`, json("POST", { members })),
+
+  clients: () => request<{ ok: boolean; clients: Client[] }>("/api/clients"),
+  createClient: (value: { name: string; groupId?: string; format: Format }) =>
+    request<{ ok: boolean; id: string; token: string; url: string }>(
+      "/api/clients",
+      json("POST", value),
+    ),
+  updateClient: (
+    id: string,
+    value: { name?: string; format?: Format; groupId?: string; action?: "rotate" | "restore" },
+  ) =>
+    request<{ ok: boolean; token?: string; url?: string }>(`/api/clients/${id}`, json("PATCH", value)),
+  revokeClient: (id: string) => request<{ ok: boolean }>(`/api/clients/${id}`, json("DELETE")),
+  /** 永久删除设备记录（吊销是软删除，这个是彻底移除）。 */
+  deleteClientPermanently: (id: string) =>
+    request<{ ok: boolean; purged: boolean }>(`/api/clients/${id}?purge=1`, json("DELETE")),
+  /** 取回该设备的订阅链接（token 加密存储，随时可复制） */
+  clientLink: (id: string) => request<{ ok: boolean; url: string }>(`/api/clients/${id}/link`),
+  clientFetches: (id: string) =>
+    request<{ ok: boolean; fetches: FetchLog[] }>(`/api/clients/${id}/fetches`),
+
+  /** kr 节点账号：给设备指定用自己的账号（流量才能按设备统计） */
+  getKrAccounts: () =>
+    request<{
+      ok: boolean;
+      accounts: { email: string; hasUuid: boolean; hasHy2: boolean; syncedAt: number; boundTo: string | null }[];
+    }>("/api/kr-accounts"),
+
+  /** 新建 kr 节点账号：面板发起，kr 节点 1 分钟内自动创建（x-ui client + hy2 用户） */
+  createKrAccount: (email: string) =>
+    request<{ ok: boolean; taskId: string; message: string }>("/api/kr-accounts", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+
+  /** 全局设置：订阅标题（客户端导入后显示的订阅名称，所有设备共用） */
+  getSettings: () => request<{ ok: boolean; profileTitle: string }>("/api/settings"),
+  saveSettings: (profileTitle: string) =>
+    request<{ ok: boolean; profileTitle: string }>("/api/settings", json("PUT", { profileTitle })),
+
+  preview: (format: Format, group?: string) =>
+    request<Preview>(`/api/preview?format=${format}${group ? `&group=${encodeURIComponent(group)}` : ""}`),
+  traffic: (days: number, account?: string) =>
+    request<Traffic>(`/api/traffic?days=${days}${account ? `&account=${encodeURIComponent(account)}` : ""}`),
+};

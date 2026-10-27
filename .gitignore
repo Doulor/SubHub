@@ -1,0 +1,9 @@
+node_modules/
+.build/
+web/dist/
+.tmp-*
+# 凭据（token / ingest 密钥 / 面板口令）
+.secrets/
+
+# 运维脚本产物
+scripts/*.log

@@ -1,0 +1,27 @@
+# SubHub —— 节点订阅聚合面板
+# 单 Worker：静态前端(Static Assets) + 管理 API + /sub 订阅输出 + Cron 定时拉取
+name = "subhub"
+account_id = "83fdea7d910cbc683e6d53fa6baf45ab"
+main = "src/index.ts"
+compatibility_date = "2026-10-26"
+workers_dev = true
+
+[assets]
+# 前端构建产物；SPA 路由回退到 index.html
+directory = "../web/dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "subhub"
+account_id = "83fdea7d910cbc683e6d53fa6baf45ab"
+database_id = "96882f49-8b47-40bd-875c-39f3483196fa"
+
+[triggers]
+# 每 15 分钟检查一次：到期的源才真正去拉（refresh_min 由数据决定）
+crons = ["*/15 * * * *"]
+
+[vars]
+# 非机密配置放这里；机密用 `wrangler secret put`
+DEFAULT_FORMAT = "clash"

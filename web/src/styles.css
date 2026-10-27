@@ -1,0 +1,119 @@
+@import "@heroui/styles";
+
+@theme {
+  --font-sans: "Avenir Next", "Segoe UI Variable", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+  --color-canvas: #ffffff;
+  --color-ink: #282824;
+  --color-coral: #df684d;
+  --color-mint: #397c68;
+}
+
+:root {
+  color: #282824;
+  background: #ffffff;
+  font-synthesis: none;
+  --paper: #ffffff;
+  --canvas: #ffffff;
+  --ink: #282824;
+  --muted: #85847b;
+  --line: #e9e9e9;
+  --line-strong: #dddddd;
+  --coral: #df684d;
+  --coral-soft: #fff0e8;
+  --mint: #397c68;
+  --mint-soft: #e9f4ee;
+  --amber: #a36b22;
+  --amber-soft: #fff0e8;
+  --danger: #b84d4d;
+  --danger-soft: #fff0ee;
+  --blue: #4e718d;
+  --blue-soft: #edf3f7;
+}
+
+* { box-sizing: border-box; }
+html, body, #root { min-height: 100%; }
+html { background: var(--canvas); color-scheme: light; }
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select, textarea { font: inherit; }
+button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+::selection { color: #282824; background: #ffd4c2; }
+:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
+
+/*
+ * 组件基础样式统一放进 components 层。
+ * 之前放在顶层（无 layer）会盖过 Tailwind 的 utilities：
+ * 表现就是 .field 的 padding 覆盖 pl-9，导致登录框钥匙图标和口令文字重叠，
+ * textarea 的 min-h 也被 min-height: 36px 压掉。
+ */
+@layer components {
+  .paper {
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    box-shadow: 0 1px 1px rgb(45 40 29 / 2%), 0 8px 30px rgb(45 40 29 / 2.5%);
+  }
+
+  .data-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .data-table th {
+    padding: 9px 12px;
+    color: var(--muted);
+    background: #fafafa;
+    border-bottom: 1px solid var(--line);
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: .07em;
+    text-align: left;
+    white-space: nowrap;
+  }
+  .data-table td { padding: 10px 12px; border-bottom: 1px solid #f0f0f0; vertical-align: middle; }
+  .data-table tbody tr { transition: background .15s ease; }
+  .data-table tbody tr:hover { background: #fffaf7; }
+  .data-table tbody tr:last-child td { border-bottom: 0; }
+
+  .field {
+    width: 100%;
+    min-height: 36px;
+    padding: 7px 10px;
+    color: var(--ink);
+    background: #ffffff;
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    font-size: 12px;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .field:hover { border-color: #bbbbbb; }
+  .field:focus { outline: none; border-color: var(--coral); box-shadow: 0 0 0 3px rgb(223 104 77 / 10%); }
+  .field::placeholder { color: #aaa89f; }
+  textarea.field { resize: vertical; }
+  select.field { appearance: auto; }
+
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  .numeric { font-variant-numeric: tabular-nums; }
+  .text-muted { color: var(--muted); }
+  .scrollbar-thin { scrollbar-width: thin; scrollbar-color: #dddddd transparent; }
+
+  .page-enter { animation: page-enter .28s cubic-bezier(.2,.75,.25,1) both; }
+  .stagger-in { animation: stagger-in .35s cubic-bezier(.2,.75,.25,1) both; }
+  .live-dot { animation: pulse-dot 2.5s ease-in-out infinite; }
+}
+
+@keyframes page-enter { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes stagger-in { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes pulse-dot { 50% { opacity: .35; } }
+
+@media (max-width: 767px) {
+  .data-table th, .data-table td { padding-left: 10px; padding-right: 10px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: .01ms !important; }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "subhub",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "db:create": "wrangler d1 create subhub",
+    "db:migrate": "wrangler d1 execute subhub --remote --file=./migrations/0001_init.sql",
+    "db:migrate:local": "wrangler d1 execute subhub --local --file=./migrations/0001_init.sql"
+  },
+  "dependencies": {
+    "yaml": "^2.8.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20260921.0",
+    "typescript": "^7.0.2",
+    "wrangler": "4.152.0"
+  }
+}
