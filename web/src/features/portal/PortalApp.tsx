@@ -144,7 +144,7 @@ export function PortalApp({ token }: { token: string }) {
         {tab === "sub" ? <PortalSub token={token} client={data.client} onRotated={() => void load()} /> : null}
 
         <Suspense fallback={tab === "nodes" || tab === "traffic" || tab === "devices" ? <LoadingBlock rows={4} /> : null}>
-          {tab === "nodes" ? <PortalNodes token={token} /> : null}
+          {tab === "nodes" ? <PortalNodes key={`nodes-${loading}`} token={token} /> : null}
           {tab === "traffic" ? <PortalTraffic token={token} /> : null}
           {tab === "devices" ? <PortalDevices token={token} /> : null}
         </Suspense>

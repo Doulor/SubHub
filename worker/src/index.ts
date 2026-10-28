@@ -562,6 +562,34 @@ async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Pro
       const krEmail = client.kr_email ?? null;
       const ts = now();
 
+      // 总览与节点结构都随配置变化；缓存 key 带版本号，改名/编排后立即失效。
+      const configCache = (caches as unknown as { default: Cache }).default;
+      const configVersion = (action === "overview" || action === "nodes")
+        ? ((await getSetting(env.DB, "sub_ver")) ?? "0")
+        : "";
+      const configKeyUrl = new URL(req.url);
+      if (configVersion) configKeyUrl.searchParams.set("__v", configVersion);
+      const configKey = new Request(configKeyUrl.toString(), { method: "GET" });
+      if (configVersion) {
+        const hit = await configCache.match(configKey);
+        if (hit) {
+          const res = new Response(hit.body, hit);
+          res.headers.set("x-subhub-cache", "hit");
+          return res;
+        }
+      }
+      const respondConfig = (payload: unknown) => {
+        const text = JSON.stringify(payload);
+        if (configVersion) {
+          ctx.waitUntil(configCache.put(configKey, new Response(text, {
+            headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=300" },
+          })));
+        }
+        return new Response(text, {
+          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-cache", "x-subhub-cache": "miss" },
+        });
+      };
+
       // ---- 总览 ----
       if (action === "overview") {
         const month = await (krEmail ? sumTrafficForAccount(env.DB, krEmail, ts - 30 * 86400) : Promise.resolve({ up: 0, down: 0, samples: 0 }));
@@ -577,7 +605,7 @@ async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Pro
           lastFetch = row ?? null;
         } catch { /* 没有记录就算了 */ }
         const kr = krEmail ? await getKrAccount(env.DB, krEmail) : null;
-        return json({
+        return respondConfig({
           ok: true,
           client: {
             name: client.name,
@@ -634,7 +662,7 @@ async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Pro
           }
           out.push({ name: g.name, type: g.type, count: items.filter((i) => i.kind === "node").length, items });
         }
-        return json({ ok: true, groups: out });
+        return respondConfig({ ok: true, groups: out });
       }
 
       // ---- 设备记录：按客户端聚合这个订阅链接的使用情况 ----
