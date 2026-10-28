@@ -92,7 +92,7 @@ export const api = {
   createSource: (value: SourceInput) =>
     request<{ ok: boolean; id: string; diff: Diff }>("/api/sources", json("POST", value)),
   updateSource: (id: string, value: Partial<SourceInput>) =>
-    request<{ ok: boolean }>(`/api/sources/${id}`, json("PATCH", value)),
+    request<{ ok: boolean; diff?: Diff }>(`/api/sources/${id}`, json("PATCH", value)),
   refreshSource: (id: string) =>
     request<{ ok: boolean; diff: Diff }>(`/api/sources/${id}/refresh`, json("POST")),
   deleteSource: (id: string) => request<{ ok: boolean }>(`/api/sources/${id}`, json("DELETE")),
@@ -124,6 +124,11 @@ export const api = {
     id: string,
     value: Partial<{ name: string; type: string; params: Record<string, unknown>; enabled: number; sort: number }>,
   ) => request<{ ok: boolean }>(`/api/groups/${id}`, json("PATCH", value)),
+  /** 分组成员（引用 kind + id） */
+  groupMembers: (id: string) =>
+    request<{ ok: boolean; members: { kind: string; id: string; sort: number }[] }>(`/api/groups/${id}/members`),
+  setGroupMembers: (id: string, members: { kind: string; id: string }[]) =>
+    request<{ ok: boolean }>(`/api/groups/${id}/members`, json("POST", { members })),
   deleteGroup: (id: string) => request<{ ok: boolean }>(`/api/groups/${id}`, json("DELETE")),
   setMembers: (id: string, members: MemberRef[]) =>
     request<{ ok: boolean }>(`/api/groups/${id}/members`, json("POST", { members })),

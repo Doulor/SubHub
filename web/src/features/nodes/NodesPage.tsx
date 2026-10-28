@@ -1,4 +1,4 @@
-import { ArrowDownUp, Check, ChevronLeft, ChevronRight, Edit3, Filter, Network, Plus, RotateCcw, Search, Trash2 } from "lucide-react";
+import { Link2, ArrowDownUp, Check, ChevronLeft, ChevronRight, Edit3, Filter, Network, Plus, RotateCcw, Search, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useApp } from "../../app/AppContext";
 import { api, type ManualNodeInput } from "../../lib/api";
@@ -6,6 +6,7 @@ import { useDebouncedValue, useRemote } from "../../lib/hooks";
 import type { NodeItem } from "../../lib/types";
 import { errorMessage } from "../../lib/format";
 import { Button, IconButton } from "../../components/ui/Button";
+import { ImportDialog } from "./ImportDialog";
 import { ConfirmDialog, Dialog, FormField } from "../../components/ui/Dialog";
 import { Badge, EmptyState, LoadingBlock, Panel } from "../../components/ui/Primitives";
 import { InlineError } from "../../components/ui/Feedback";
@@ -27,6 +28,7 @@ export default function NodesPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [manual, setManual] = useState<ManualState | null>(null);
+  const [importing, setImporting] = useState(false);
   const [deleting, setDeleting] = useState<NodeItem | null>(null);
   const [busy, setBusy] = useState(false);
   const search = useDebouncedValue(query);
@@ -118,7 +120,8 @@ export default function NodesPage() {
             <select aria-label="状态筛选" className="field" value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}><option value="active">当前可用</option><option value="all">全部状态</option><option value="missing">已从源消失</option><option value="overridden">有覆盖规则</option><option value="disabled">已禁用</option><option value="manual">仅手动节点</option></select>
             <select aria-label="排序方式" className="field" value={sort} onChange={(event) => setSort(event.target.value as typeof sort)}><option value="name">按名称排序</option><option value="type">按协议排序</option><option value="server">按服务器排序</option></select>
           </div>
-          <Button variant="primary" icon={Plus} onClick={() => setManual(EMPTY_MANUAL)}>手动节点</Button>
+          <Button icon={Link2} onClick={() => setImporting(true)}>从链接导入</Button>
+        <Button variant="primary" icon={Plus} onClick={() => setManual(EMPTY_MANUAL)}>手动节点</Button>
         </div>
       </Panel>
 
@@ -170,6 +173,12 @@ export default function NodesPage() {
           <div className="flex justify-end gap-2 sm:col-span-2"><Button onClick={() => setManual(null)}>取消</Button><Button variant="primary" loading={busy} disabled={!manual.name || !manual.server || !manual.port} onClick={() => void saveManual()}>添加节点</Button></div>
         </div> : null}
       </Dialog>
+
+      <ImportDialog
+        open={importing}
+        onClose={() => setImporting(false)}
+        onImported={async () => { await reload(true); }}
+      />
 
       <ConfirmDialog open={deleting !== null} onClose={() => setDeleting(null)} title="删除这条手动节点？" description={`「${deleting?.name ?? ""}」会从节点库和所有分组中失效，此操作不可撤销。`} confirmText="删除节点" loading={busy} onConfirm={() => { if (deleting) void mutate(() => api.deleteManualNode(deleting.id), "手动节点已删除").then(() => setDeleting(null)); }} />
     </div>

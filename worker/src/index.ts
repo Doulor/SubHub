@@ -656,8 +656,12 @@ for (const n of nodes) if (!n.missing_at) byType[n.type] = (byType[n.type] ?? 0)
         if (b.refreshMin !== undefined) patch.refresh_min = Number(b.refreshMin);
         if (b.namePrefix !== undefined) patch.name_prefix = b.namePrefix ?? null;
           if (b.renameTemplate !== undefined) patch.rename_template = String(b.renameTemplate ?? "").trim() || null;
-        if (typeof b.url === "string" && b.url) patch.url_enc = await encryptText(b.url, env.CRYPTO_KEY);
+        // 允许直接改订阅链接：加密后写入，并在链接变化时立刻重拉一次，
+        // 否则面板里还是旧链接拉来的老节点，看起来像"没生效"。
+        const urlChanged = typeof b.url === "string" && Boolean(b.url.trim());
+        if (urlChanged) patch.url_enc = await encryptText(String(b.url).trim(), env.CRYPTO_KEY);
         await patchSource(env.DB, id, patch);
+        if (urlChanged) return json({ ok: true, diff: await refreshSource(env, id) });
         return json({ ok: true });
       }
       if (method === "DELETE") {
