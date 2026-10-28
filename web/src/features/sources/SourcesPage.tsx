@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Clock3, Edit3, MoreHorizontal, Pause, Play, Plus, RadioTower, RefreshCw, Trash2 } from "lucide-react";
+import { Clock3, Edit3, Eraser, MoreHorizontal, Pause, Play, Plus, RadioTower, RefreshCw, Trash2 } from "lucide-react";
 import { api, type SourceInput } from "../../lib/api";
 import type { Source } from "../../lib/types";
 import { useRemote } from "../../lib/hooks";
@@ -109,7 +109,25 @@ export default function SourcesPage() {
                       <td><div className="text-[11px]">{formatRelativeTime(source.lastFetchAt)}</div><div className="mono mt-1 max-w-[125px] truncate text-[9px] text-muted" title={source.ua}>{source.ua}</div></td>
                       <td><div className="flex items-center justify-end gap-0.5">
                         <IconButton label={refreshing === source.id ? "正在刷新" : "立即刷新"} icon={RefreshCw} className={refreshing === source.id ? "animate-spin" : ""} disabled={refreshing !== null} onClick={() => void refresh(source)} />
-                        <IconButton label={source.enabled ? "暂停自动拉取" : "开启自动拉取"} icon={source.enabled ? Pause : Play} onClick={async () => { await api.updateSource(source.id, { enabled: source.enabled ? 0 : 1 }).then(() => reload(true)).then(() => notify("success", source.enabled ? "已暂停自动拉取" : "已恢复自动拉取", source.name)).catch((reason) => notify("error", "状态修改失败", errorMessage(reason))); }} />
+                        {source.missingCount ? <IconButton
+                label={`清理 ${source.missingCount} 个失效节点`}
+                icon={Eraser}
+                disabled={Boolean(refreshing)}
+                className="hover:text-[#b84d4d]"
+                onClick={async () => {
+                  setRefreshing(source.id);
+                  try {
+                    const result = await api.pruneSource(source.id);
+                    notify("success", "失效节点已清理", `${source.name} · 删除 ${result.removed} 个`);
+                    await reload(true);
+                  } catch (reason) {
+                    notify("error", "清理失败", errorMessage(reason));
+                  } finally {
+                    setRefreshing(null);
+                  }
+                }}
+              /> : null}
+              <IconButton label={source.enabled ? "暂停自动拉取" : "开启自动拉取"} icon={source.enabled ? Pause : Play} onClick={async () => { await api.updateSource(source.id, { enabled: source.enabled ? 0 : 1 }).then(() => reload(true)).then(() => notify("success", source.enabled ? "已暂停自动拉取" : "已恢复自动拉取", source.name)).catch((reason) => notify("error", "状态修改失败", errorMessage(reason))); }} />
                         <IconButton label="编辑来源" icon={Edit3} onClick={() => openEditor(source)} />
                         <IconButton label="删除来源" icon={Trash2} className="hover:text-[#b84d4d]" onClick={() => setDeleting(source)} />
                       </div></td>

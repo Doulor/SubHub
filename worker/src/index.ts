@@ -13,6 +13,7 @@ import {
   insertSource, insertTraffic, listAllSourceNodes, listClients, listFetches, listGroupMembers,
   listGroups, listManualNodes, listOverrides, listSourceNodes, listSources, logFetch,
   markSourceFetched, now, patchGroup, patchSource, pruneFetchLogs, renameClient, restoreClient,
+  pruneAllMissingNodes, pruneMissingNodes,
   revokeClient, rotateClientToken, setGroupMembers, sumTraffic, trafficSeries, updateManualNode,
   upsertOverride, upsertSourceNodes, type Env,
 } from "./store";
@@ -127,6 +128,9 @@ async function refreshSource(env: Env, sourceId: string): Promise<{ status: stri
     payload.push({ fingerprint: fp, name: node.name, type: node.type, paramsJson: JSON.stringify(node.params) });
   }
   await upsertSourceNodes(env.DB, sourceId, payload);
+  // 消失超过 12 小时才判定真失效并物理删除（新节点由上面的 upsert 自动加入）
+  // 用时间而不是次数，是为了避免上游偶发抽风时误删；这段时间内节点只是不参与订阅输出。
+  try { await pruneMissingNodes(env.DB, sourceId, now() - 12 * 3600); } catch { /* 清理失败不影响刷新结果 */ }
   await markSourceFetched(env.DB, sourceId, {
     status: "ok", error: null,
     quotaTotal: quota.total ?? null, quotaUsed: quota.used ?? null, expireAt: quota.expire ?? null,
@@ -641,6 +645,13 @@ for (const n of nodes) if (!n.missing_at) byType[n.type] = (byType[n.type] ?? 0)
         });
         return json({ ok: true, id, diff: await refreshSource(env, id) });
       }
+    }
+
+    // 手动清理：立刻删除该源当前所有失效节点（不等自动阈值）
+    const pruneMatch = path.match(/^\/api\/sources\/([^/]+)\/prune$/);
+    if (pruneMatch && method === "POST") {
+      const removed = await pruneAllMissingNodes(env.DB, pruneMatch[1]);
+      return json({ ok: true, removed });
     }
 
     const srcMatch = path.match(/^\/api\/sources\/([^/]+)(\/refresh)?$/);

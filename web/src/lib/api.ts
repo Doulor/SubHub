@@ -93,6 +93,8 @@ export const api = {
     request<{ ok: boolean; id: string; diff: Diff }>("/api/sources", json("POST", value)),
   updateSource: (id: string, value: Partial<SourceInput>) =>
     request<{ ok: boolean; diff?: Diff }>(`/api/sources/${id}`, json("PATCH", value)),
+  /** 立刻删除该源当前所有失效节点（不等自动清理的 12 小时） */
+  pruneSource: (id: string) => request<{ ok: boolean; removed: number }>(`/api/sources/${id}/prune`, json("POST")),
   refreshSource: (id: string) =>
     request<{ ok: boolean; diff: Diff }>(`/api/sources/${id}/refresh`, json("POST")),
   deleteSource: (id: string) => request<{ ok: boolean }>(`/api/sources/${id}`, json("DELETE")),

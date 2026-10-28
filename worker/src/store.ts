@@ -163,10 +163,52 @@ export async function upsertSourceNodes(
       .bind(`${sourceId}:${n.fingerprint}`, sourceId, n.fingerprint, n.name, n.type, n.paramsJson, ts, ts),
   );
   if (stmts.length) await db.batch(stmts);
+  // 本次没出现：打缺失标记（保留首次缺失时间，用于判断多久后才真删）
   await db
-    .prepare("UPDATE source_nodes SET missing_at = ? WHERE source_id = ? AND last_seen_at < ?")
+    .prepare("UPDATE source_nodes SET missing_at = COALESCE(missing_at, ?) WHERE source_id = ? AND last_seen_at < ?")
     .bind(ts, sourceId, ts)
     .run();
+}
+
+/**
+ * 物理删除"确认失效"的节点。
+ * miss_count 达到阈值才删，避免上游偶发抽风（返回空/部分）把节点清空。
+ * 删除时级联清掉改名覆盖和分组成员引用，避免留下失效引用。
+ */
+export async function pruneMissingNodes(db: D1Database, sourceId: string, missingBefore: number): Promise<string[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT id FROM source_nodes
+       WHERE source_id = ? AND missing_at IS NOT NULL AND missing_at < ?`,
+    )
+    .bind(sourceId, missingBefore)
+    .all<{ id: string }>();
+  const ids = results.map((row) => row.id);
+  if (!ids.length) return [];
+  const stmts = ids.flatMap((id) => [
+    db.prepare("DELETE FROM overrides WHERE ref_kind = 'source_node' AND ref_id = ?").bind(id),
+    db.prepare("DELETE FROM group_members WHERE ref_kind = 'source_node' AND ref_id = ?").bind(id),
+    db.prepare("DELETE FROM source_nodes WHERE id = ?").bind(id),
+  ]);
+  await db.batch(stmts);
+  return ids;
+}
+
+/** 手动清理：不管次数，把当前所有缺失节点立刻删掉 */
+export async function pruneAllMissingNodes(db: D1Database, sourceId: string): Promise<number> {
+  const { results } = await db
+    .prepare("SELECT id FROM source_nodes WHERE source_id = ? AND missing_at IS NOT NULL")
+    .bind(sourceId)
+    .all<{ id: string }>();
+  const ids = results.map((row) => row.id);
+  if (!ids.length) return 0;
+  const stmts = ids.flatMap((id) => [
+    db.prepare("DELETE FROM overrides WHERE ref_kind = 'source_node' AND ref_id = ?").bind(id),
+    db.prepare("DELETE FROM group_members WHERE ref_kind = 'source_node' AND ref_id = ?").bind(id),
+    db.prepare("DELETE FROM source_nodes WHERE id = ?").bind(id),
+  ]);
+  await db.batch(stmts);
+  return ids.length;
 }
 
 export async function listSourceNodes(db: D1Database, sourceId: string): Promise<NodeRow[]> {
