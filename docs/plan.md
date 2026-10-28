@@ -846,3 +846,62 @@ D1 行读：订阅一次 300 行 → 2 行（`client` + `sub_ver`），降 99%�
 - 响应头 `x-subhub-cache: hit|miss` 可直接观察命中情况。
 - 缓存副本用 `cache-control: public, max-age=N`（Cache API 拒绝 no-store），
   返给客户端的仍是 `no-store`，避免客户端再存一份。
+---
+
+## 2026-10-28：客户面板（/me/<token>，token 即身份）
+
+### 定位
+
+给终端用户看自己的东西，不引入用户体系、不做 OIDC、不用密码。
+**订阅 token 就是身份**：拿到链接就能进，没有链接就进不来。
+
+### 路由
+
+```
+https://sub.doulor.cn/me/<token>      客户面板（SPA，走 assets 的 fallback）
+https://sub.doulor.cn/sub/<token>     原来的订阅输出（客户端用）
+```
+
+管理端「设备」列表每行多一个「面板」按钮，点了复制 `/me/<token>`。
+
+### 接口（都在 isAuthed 守卫之前，走 token 鉴权）
+
+```
+GET  /api/me/overview?token=   设备名、今日/30天流量、上次拉取、节点/分组数、是否有自建节点
+GET  /api/me/traffic?token=&days=7   流量曲线 + 合计（只查自己绑定的 kr 账号）
+GET  /api/me/nodes?token=      分组与节点「结构」，脱敏
+POST /api/me/rotate            { token } → { token: 新的 }  用户自助重置
+```
+
+### 脱敏规则（重点）
+
+`/api/me/nodes` **不返回** server / 端口 / uuid / 密码 / ws path / reality key。
+只返回：分组名、分组类型、节点名、协议、数量。
+
+节点名处理：
+- 自建节点（manual）→ 原名（人起的名字有意义）
+- 上游节点（source_node）→ 按组内顺序编号 `#01`、`#02`…
+- 被管理端改过名的上游节点 → 原名（那是人起的）
+
+原因：edgetunnel 那批优选节点的名字本身就是域名（`mfa.gov.ua`、`bestcf.030101.xyz`），
+原样显示等于公开优选域名，所以统一编号。
+
+### 自助重置
+
+用户能自己在「订阅」页点「我要重置」→ 二次确认 → 旧 token 立刻失效（订阅 404 + 面板 404），
+同时把浏览器地址 `location.replace` 到新 `/me/<new token>`，避免历史里留着旧链接。
+
+### 实测
+
+```
+临时设备 → 面板可读 → 重置 → 旧 token 面板 false / 订阅 404
+                              新 token 面板 true  / 订阅 200
+脱敏检查：/api/me/nodes 响应里没有 server、uuid、password、域名、端口
+无效 token：显示「订阅不存在或已停用」错误页，不泄露细节
+```
+
+### 安全
+
+- `index.html` 加了 `<meta name="referrer" content="no-referrer">`，防止 token 经 Referer 外泄
+- 面板能看到的和订阅链接能做的完全一致（订阅链接本身就含全部节点和凭据），没有扩大攻击面
+- 链接泄露 → 用户自己重置，或管理端轮换

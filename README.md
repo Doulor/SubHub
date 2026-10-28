@@ -108,6 +108,13 @@ npx wrangler deploy --outdir .build
 
 依赖 3x-ui（`ghcr.io/mhsanaei/3x-ui`）与 hysteria2（`tobyxdd/hysteria`）两个容器。
 
+## 两个入口
+
+| 路径 | 给谁 | 说明 |
+|---|---|---|
+| / | 管理员 | 节点库、订阅源、分组、设备、流量 |
+| /me/<token> | 终端用户 | 只看自己的订阅、二维码、节点结构、流量 |
+
 ## 文档索引
 
 | 文件 | 内容 |
