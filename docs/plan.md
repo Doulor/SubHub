@@ -700,3 +700,59 @@ SubHub 原先寄生在 `Doulor-mail`（公开仓库）的 `subhub/` 子目录里
 **踩坑记录**：迁移后首次 `npx wrangler deploy` 报 `ETARGET No matching version found for miniflare@5.20261023.1-beta` ——
 原因是站在 `subhub/` 根目录跑 npx，本地没有 wrangler，就去 registry 拉最新版。
 解决：在 `worker/` 目录跑（那里有 `node_modules/wrangler`），并把 `package.json` 里的 `^4.0.0` 锁定为 `4.152.0`。
+---
+
+## 2026-10-28：修好 edgetunnel（Pages 项目 xray）
+
+### 症状
+`doulor.dpdns.org/sub?token=…` 导入 Clash 失败：
+- clash 系 UA → `400 订阅转换后端异常：Bad Request`
+- v2rayN / 无 UA → `500 error code: 1101`
+
+换多少个订阅转换后端都没用（试了 5 个）。
+
+### 定位过程
+1. 排除了 Worker（该账号只有 tgproxy，是 Telegram 代理）
+2. 发现是 **Cloudflare Pages 项目 `xray`**（`dash.cloudflare.com/<acct>/pages/view/xray`）
+3. 配置存在 KV（namespace `deec1e1c…` 的 `config.json`），改 KV 即时生效
+4. `wrangler pages deployment tail` 抓到真实异常：
+
+```
+InvalidCharacterError: btoa() can only operate on characters in the Latin1 (ISO/IEC 8859-1) range.
+```
+
+`btoa()` 不接受非 ASCII 字符。节点列表/节点名里有中文 → 编码时抛异常 → Worker 1101；
+转换分支拿到的是空列表 → subconverter 回 `No nodes were found!` → 被转述成"订阅转换后端异常"。
+
+### 修复
+`_worker.js`（来自 `edgetunnel-main.zip`）三处 `btoa()` 改成 UTF-8 安全实现：
+
+```js
+// 原来
+订阅内容 = btoa(订阅内容);
+// 改成（分块 fromCharCode，避免大字符串爆栈）
+订阅内容 = (function(s){try{const b=new TextEncoder().encode(s);let r='';const c=0x8000;
+  for(let i=0;i<b.length;i+=c){r+=String.fromCharCode.apply(null,b.subarray(i,i+c));}
+  return btoa(r);}catch(e){return s;}})(订阅内容);
+```
+
+另外两处 SOCKS5 `Proxy-Authorization` 的 `btoa(username:password)` 也一并加固。
+
+修好的文件留在 `.secrets/edgetunnel-fix/_worker.js`。
+
+### 部署
+
+```powershell
+$env:CLOUDFLARE_ACCOUNT_ID = '106bb1ee340c66f4690d67e73dcd2b78'
+cd .secrets\edgetunnel-fix      # 内含 _worker.js + index.html
+wrangler pages deploy . --project-name xray --branch main --commit-dirty=true
+```
+
+### 结果
+- `doulor.dpdns.org/sub` → 200 · 238 KB clash YAML · **90 个节点**
+- v2rayN UA → 200 · base64 节点列表
+- 已作为订阅源接进 SubHub：**79 个节点**（去重后），独立分组 `edgetunnel 🚀`
+
+### 注意
+- 这是 Pages 项目，**改环境变量必须重新部署**才生效；改 KV 里的 config.json 则即时生效
+- 以后如果要改 edgetunnel 配置，走 admin 面板（写 KV）最快
