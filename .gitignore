@@ -7,3 +7,12 @@ web/dist/
 
 # 运维脚本产物
 scripts/*.log
+
+# 验收脚本（含面板口令，不入库）
+web/tests/*.js
+web/tests/*.py
+.playwright-cli/
+
+# wrangler 的临时构建产物
+worker/.build/
+worker/.deploy/
