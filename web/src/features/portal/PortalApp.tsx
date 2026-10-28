@@ -1,23 +1,15 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
-import { ArrowDown, ArrowUp, Check, Copy, QrCode, RefreshCw } from "lucide-react";
-import { Badge, LoadingBlock, Panel } from "../../components/ui/Primitives";
+import { ArrowDown, ArrowUp, Check, Copy, QrCode } from "lucide-react";
+import { LoadingBlock, Panel } from "../../components/ui/Primitives";
 import { Button } from "../../components/ui/Button";
+import { PortalShell, type PortalPage } from "../../components/layout/PortalShell";
 import { formatBytes, formatRelativeTime } from "../../lib/format";
-import { cn } from "../../lib/utils";
 import { PortalError, portalGet, type PortalOverview } from "../../lib/portal";
 import { PortalSub } from "./PortalSub";
 
 const PortalNodes = lazy(() => import("./PortalNodes"));
 const PortalTraffic = lazy(() => import("./PortalTraffic"));
-
-const TABS = [
-  { key: "overview", label: "总览" },
-  { key: "sub", label: "订阅" },
-  { key: "nodes", label: "节点" },
-  { key: "traffic", label: "流量" },
-] as const;
-
-type TabKey = (typeof TABS)[number]["key"];
+const PortalDevices = lazy(() => import("./PortalDevices"));
 
 function Row({ label, value }: { label: string; value: React.ReactNode }) {
   return (
@@ -42,7 +34,7 @@ function TrafficCard({ title, up, down }: { title: string; up: number; down: num
 }
 
 export function PortalApp({ token }: { token: string }) {
-  const [tab, setTab] = useState<TabKey>("overview");
+  const [tab, setTab] = useState<PortalPage>("overview");
   const [data, setData] = useState<PortalOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -94,45 +86,14 @@ export function PortalApp({ token }: { token: string }) {
   if (!data) return null;
 
   return (
-    <div className="min-h-screen">
-      <header className="sticky top-0 z-20 border-b border-[#eeeeee] bg-[#fffdfa]/92 backdrop-blur">
-        <div className="mx-auto flex h-14 max-w-3xl items-center justify-between px-4">
-          <div className="flex items-center gap-2">
-            <span className="grid size-6 place-items-center rounded-lg bg-[#df684d] text-[11px] font-medium text-white">S</span>
-            <span className="text-sm font-medium">SubHub</span>
-            <span className="text-[10px] text-muted">订阅中心</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <Badge tone="success" dot>{data.client.name}</Badge>
-            <button
-              className="grid size-7 place-items-center rounded-lg text-muted transition hover:bg-[#f5f2ee]"
-              onClick={() => void load()}
-              aria-label="刷新"
-            >
-              <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <nav className="mx-auto flex max-w-3xl gap-1 px-4 pt-4">
-        {TABS.map((item) => (
-          <button
-            key={item.key}
-            onClick={() => setTab(item.key)}
-            className={cn(
-              "rounded-lg px-3 py-1.5 text-xs transition",
-              tab === item.key
-                ? "bg-[#fff0e8] font-medium text-[#9c5a42]"
-                : "text-muted hover:bg-[#f5f2ee]",
-            )}
-          >
-            {item.label}
-          </button>
-        ))}
-      </nav>
-
-      <main className="mx-auto max-w-3xl space-y-4 px-4 py-4 pb-16">
+    <PortalShell
+      page={tab}
+      onNavigate={setTab}
+      onRefresh={() => void load()}
+      refreshing={loading}
+      clientName={data.client.name}
+    >
+      <div className="space-y-4">
         {tab === "overview" ? (
           <>
             <div className="grid gap-3 sm:grid-cols-2">
@@ -182,11 +143,12 @@ export function PortalApp({ token }: { token: string }) {
 
         {tab === "sub" ? <PortalSub token={token} client={data.client} onRotated={() => void load()} /> : null}
 
-        <Suspense fallback={tab === "nodes" || tab === "traffic" ? <LoadingBlock rows={4} /> : null}>
+        <Suspense fallback={tab === "nodes" || tab === "traffic" || tab === "devices" ? <LoadingBlock rows={4} /> : null}>
           {tab === "nodes" ? <PortalNodes token={token} /> : null}
           {tab === "traffic" ? <PortalTraffic token={token} /> : null}
+          {tab === "devices" ? <PortalDevices token={token} /> : null}
         </Suspense>
-      </main>
-    </div>
+      </div>
+    </PortalShell>
   );
 }

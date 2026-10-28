@@ -632,6 +632,24 @@ async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Pro
         return json({ ok: true, groups: out });
       }
 
+      // ---- 设备记录：按客户端聚合这个订阅链接的使用情况 ----
+      if (action === "devices") {
+        const logs = await listFetches(env.DB, client.id, 500);
+        const totals = new Map<string, { ua: string; format: string | null; country: string | null; firstSeen: number; lastSeen: number; count: number }>();
+        for (const log of logs) {
+          const ua = (log.ua ?? "").trim() || "未知客户端";
+          const current = totals.get(ua) ?? { ua, format: log.format, country: log.country, firstSeen: log.ts, lastSeen: log.ts, count: 0 };
+          current.count += 1;
+          current.firstSeen = Math.min(current.firstSeen, log.ts);
+          current.lastSeen = Math.max(current.lastSeen, log.ts);
+          // 同一客户端可能跨地区使用，地区显示最近一次记录。
+          current.country = log.country;
+          current.format = log.format;
+          totals.set(ua, current);
+        }
+        return json({ ok: true, devices: [...totals.values()].sort((a, b) => b.lastSeen - a.lastSeen), recent: logs.slice(0, 30) });
+      }
+
       return bad(404, "没有这个接口");
     }
 
