@@ -35,7 +35,8 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
         ? { "content-type": "application/json", ...init.headers }
         : init.headers,
     });
-    if (response.status === 401) {
+    // 登录接口的 401 是「口令不对」，不能当成会话失效，也不能把用户踢回登录页
+    if (response.status === 401 && !path.startsWith("/api/login")) {
       window.dispatchEvent(new Event("subhub:unauthorized"));
       throw new ApiError(401, "登录状态已失效");
     }
