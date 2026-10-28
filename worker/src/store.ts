@@ -524,25 +524,6 @@ export async function sumTraffic(db: D1Database, sinceTs: number): Promise<Traff
   return results;
 }
 
-/**
- * 单个 x-ui 账号在某时间点之后的上下行合计（客户面板用）。
- * 和 sumTraffic 的区别：只算自己那一个账号。
- */
-export async function sumTrafficForAccount(
-  db: D1Database,
-  account: string,
-  sinceTs: number,
-): Promise<{ up: number; down: number; samples: number }> {
-  const row = await db
-    .prepare(
-      `SELECT COALESCE(SUM(up_bytes), 0) AS up, COALESCE(SUM(down_bytes), 0) AS down, COUNT(DISTINCT ts) AS samples
-       FROM traffic_snapshots WHERE account = ? AND ts >= ?`,
-    )
-    .bind(account, sinceTs)
-    .first<{ up: number; down: number; samples: number }>();
-  return { up: row?.up ?? 0, down: row?.down ?? 0, samples: row?.samples ?? 0 };
-}
-
 export async function trafficSeries(
   db: D1Database,
   sinceTs: number,
