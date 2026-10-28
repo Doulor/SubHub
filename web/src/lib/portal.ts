@@ -73,17 +73,35 @@ async function call<T>(path: string, init: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
-export function portalGet<T>(action: string, token: string, extra: Record<string, string> = {}): Promise<T> {
-  const query = new URLSearchParams({ token, ...extra });
-  return call<T>(`/api/me/${action}?${query.toString()}`, { method: "GET" });
+export function portalGet<T>(action: string, token?: string, extra: Record<string, string> = {}): Promise<T> {
+  const query = new URLSearchParams({ ...extra, ...(token ? { token } : {}) });
+  return call<T>(`/api/me/${action}?${query.toString()}`, { method: "GET", credentials: "include" });
 }
 
-export function portalPost<T>(action: string, token: string, payload: Record<string, unknown> = {}): Promise<T> {
+export function portalPost<T>(action: string, token?: string, payload: Record<string, unknown> = {}): Promise<T> {
   return call<T>(`/api/me/${action}`, {
     method: "POST",
+    credentials: "include",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ token, ...payload }),
+    body: JSON.stringify({ ...(token ? { token } : {}), ...payload }),
   });
+}
+
+const PORTAL_SESSION_KEY = "subhub.portal.token";
+
+/** 首次进入后仅在本标签页保留凭据；地址栏不再携带它。 */
+export function rememberPortalToken(token: string): void {
+  window.sessionStorage.setItem(PORTAL_SESSION_KEY, token);
+}
+
+export function forgetPortalToken(): void {
+  window.sessionStorage.removeItem(PORTAL_SESSION_KEY);
+}
+
+export function portalToken(): string | null {
+  const fromPath = tokenFromPath();
+  if (fromPath) return fromPath;
+  return window.sessionStorage.getItem(PORTAL_SESSION_KEY);
 }
 
 /** 从 /me/<token> 这种路径里把 token 抠出来 */

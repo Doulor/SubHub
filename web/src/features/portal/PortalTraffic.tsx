@@ -24,7 +24,7 @@ export default function PortalTraffic({ token }: { token: string }) {
           ok: boolean;
           series: PortalTrafficPoint[];
           totals: { up: number; down: number };
-        }>("traffic", token, { days: String(days) });
+        }>("traffic", undefined, { days: String(days) });
         if (!active) return;
         setSeries(data.series);
         setTotals(data.totals);

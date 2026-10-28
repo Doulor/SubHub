@@ -53,8 +53,8 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
         } catch {
           throw new Error("这个订阅链接无效，或者已经被停用");
         }
-        // 订阅凭据有效 → 直接进自己的面板
-        window.location.href = `/me/${token}`;
+        // 订阅凭据有效 → 只进入 /me，token 不写入地址栏或历史记录。
+        window.location.href = "/me";
         return;
       }
       await api.login(value);

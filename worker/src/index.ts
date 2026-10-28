@@ -49,6 +49,23 @@ async function isAuthed(req: Request, env: Env): Promise<boolean> {
   return hmacVerify(env.COOKIE_SECRET, exp, sig);
 }
 
+const PORTAL_COOKIE = "subhub_portal_session";
+const PORTAL_SESSION_TTL = 60 * 60 * 24 * 7;
+
+async function isPortalAuthed(req: Request, env: Env): Promise<boolean> {
+  const value = cookieOf(req, PORTAL_COOKIE);
+  if (!value) return false;
+  const [exp, sig] = value.split(".");
+  if (!exp || !sig) return false;
+  if (Number(exp) * 1000 < Date.now()) return false;
+  const { results } = await env.DB.prepare("SELECT token_hash FROM clients WHERE revoked_at IS NULL").all<{ token_hash: string }>();
+  for (const row of results) {
+    if (await hmacVerify(env.COOKIE_SECRET, `portal:${exp}:${row.token_hash}`, sig)) return true;
+  }
+  return false;
+}
+
+
 async function body<T>(req: Request): Promise<Partial<T>> {
   try {
     return ((await req.json()) as T) ?? {};
@@ -533,13 +550,12 @@ async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Pro
       if (token) return handleSubscribe(req, env, ctx, decodeURIComponent(token));
     }
 
-    /* ---------------- 客户面板（token 即身份，不校验 cookie） ----------------
-       每个设备用自己订阅链接里的 token 访问 /me/<token>。
-       这些接口只回该设备自己的数据，不接受跨设备查询。 */
+    /* ---------------- 客户面板 ----------------
+       首次 token 换取 HttpOnly 会话，之后 /me 和 API 只用 cookie。
+       这样浏览器地址栏、历史记录和页面链接都不再带 token。 */
     const meMatch = path.match(/^\/api\/me(?:\/([a-z]+))?$/);
     if (meMatch) {
       const action = meMatch[1] ?? "overview";
-      // GET 从 query 取 token，POST 从 body 取
       let token = url.searchParams.get("token") ?? "";
       if (method === "POST") {
         try {
@@ -547,16 +563,35 @@ async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Pro
           token = String(b.token ?? token);
         } catch { /* body 解析失败就用 query 里的 */ }
       }
-      if (!token) return bad(401, "缺少订阅凭据");
-      const client = await getClientByTokenHash(env.DB, await sha256Hex(token));
-      if (!client) return bad(404, "订阅不存在或已停用");
+      let client = token ? await getClientByTokenHash(env.DB, await sha256Hex(token)) : null;
+      if (!client && await isPortalAuthed(req, env)) {
+        // 会话只绑定到这个设备的 token_hash；cookie 本身只放 HMAC 签名，
+        // 不把订阅 token 或其散列暴露给浏览器。
+        const session = cookieOf(req, PORTAL_COOKIE) as string;
+        const [exp, sig] = session.split(".");
+        const { results } = await env.DB.prepare("SELECT id, token_hash FROM clients WHERE revoked_at IS NULL").all<{ id: string; token_hash: string }>();
+        for (const row of results) {
+          if (await hmacVerify(env.COOKIE_SECRET, `portal:${exp}:${row.token_hash}`, sig)) {
+            client = await getClientByTokenHash(env.DB, row.token_hash);
+            break;
+          }
+        }
+      }
+      if (!client) return bad(401, "请先通过订阅地址打开面板");
+
+      // 首次进入：token 只用于换取 HttpOnly cookie，随后地址栏改回 /me。
+      const portalExp = now() + PORTAL_SESSION_TTL;
+      const sessionHeaders = token
+        ? { "set-cookie": `${PORTAL_COOKIE}=${portalExp}.${await hmacSign(env.COOKIE_SECRET, `portal:${portalExp}:${client.token_hash}`)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${PORTAL_SESSION_TTL}` }
+        : undefined;
+      const respond = (payload: unknown, status = 200) => json(payload, { status, headers: sessionHeaders });
 
       // ---- 重置订阅链接（用户自助）----
       if (action === "rotate" && method === "POST") {
         const next = randomToken();
         await rotateClientToken(env.DB, client.id, await sha256Hex(next), await encryptText(next, env.CRYPTO_KEY));
         ctx.waitUntil(bumpSubVersion(env.DB).catch(() => undefined));
-        return json({ ok: true, token: next });
+        return respond({ ok: true, token: next });
       }
 
       const krEmail = client.kr_email ?? null;
@@ -577,7 +612,7 @@ async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Pro
           lastFetch = row ?? null;
         } catch { /* 没有记录就算了 */ }
         const kr = krEmail ? await getKrAccount(env.DB, krEmail) : null;
-        return json({
+        return respond({
           ok: true,
           client: {
             name: client.name,
@@ -599,13 +634,13 @@ async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Pro
       // ---- 流量曲线 ----
       if (action === "traffic") {
         const days = Math.max(1, Math.min(90, Number(url.searchParams.get("days") ?? 7)));
-        if (!krEmail) return json({ ok: true, days, series: [], totals: { up: 0, down: 0 } });
+        if (!krEmail) return respond({ ok: true, days, series: [], totals: { up: 0, down: 0 } });
         const since = ts - days * 86400;
         const [series, totals] = await Promise.all([
           trafficSeries(env.DB, since, krEmail),
           sumTrafficForAccount(env.DB, krEmail, since),
         ]);
-        return json({ ok: true, days, series, totals: { up: totals.up, down: totals.down } });
+        return respond({ ok: true, days, series, totals: { up: totals.up, down: totals.down } });
       }
 
       // ---- 节点结构（脱敏：不给 server/端口/凭据/路径）----
@@ -634,7 +669,7 @@ async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Pro
           }
           out.push({ name: g.name, type: g.type, count: items.filter((i) => i.kind === "node").length, items });
         }
-        return json({ ok: true, groups: out });
+        return respond({ ok: true, groups: out });
       }
 
       // ---- 设备记录：按客户端聚合这个订阅链接的使用情况 ----
@@ -652,7 +687,7 @@ async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Pro
           current.format = log.format;
           totals.set(ua, current);
         }
-        return json({ ok: true, devices: [...totals.values()].sort((a, b) => b.lastSeen - a.lastSeen), recent: logs.slice(0, 30) });
+        return respond({ ok: true, devices: [...totals.values()].sort((a, b) => b.lastSeen - a.lastSeen), recent: logs.slice(0, 30) });
       }
 
       return bad(404, "没有这个接口");

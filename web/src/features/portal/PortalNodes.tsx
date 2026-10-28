@@ -14,7 +14,7 @@ export default function PortalNodes({ token }: { token: string }) {
     let active = true;
     (async () => {
       try {
-        const data = await portalGet<{ ok: boolean; groups: PortalNodeGroup[] }>("nodes", token);
+        const data = await portalGet<{ ok: boolean; groups: PortalNodeGroup[] }>("nodes");
         if (!active) return;
         setGroups(data.groups);
         // 默认把第一个分组展开，其余折叠，免得一屏几百行

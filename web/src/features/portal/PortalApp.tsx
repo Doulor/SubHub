@@ -4,7 +4,7 @@ import { LoadingBlock, Panel } from "../../components/ui/Primitives";
 import { Button } from "../../components/ui/Button";
 import { PortalShell, type PortalPage } from "../../components/layout/PortalShell";
 import { formatBytes, formatRelativeTime } from "../../lib/format";
-import { PortalError, portalGet, type PortalOverview } from "../../lib/portal";
+import { PortalError, portalGet, portalToken, type PortalOverview } from "../../lib/portal";
 import { PortalSub } from "./PortalSub";
 
 const PortalNodes = lazy(() => import("./PortalNodes"));
@@ -40,24 +40,27 @@ export function PortalApp({ token }: { token: string }) {
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
 
+  const [activeToken, setActiveToken] = useState(token);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const next = await portalGet<PortalOverview>("overview", token);
+      const next = await portalGet<PortalOverview>("overview", activeToken);
       setData(next);
+      setActiveToken(portalToken() ?? activeToken);
       setError(null);
     } catch (reason) {
       setError(reason instanceof PortalError ? reason.message : "加载失败");
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, [activeToken]);
 
   useEffect(() => { void load(); }, [load]);
 
   const copySubscribe = async () => {
     if (!data) return;
-    const base = `${window.location.origin}/sub/${token}`;
+    const base = `${window.location.origin}/sub/${activeToken}`;
     const url = data.client.format === "clash" ? base : `${base}?format=${data.client.format}`;
     try {
       await navigator.clipboard.writeText(url);
@@ -141,12 +144,12 @@ export function PortalApp({ token }: { token: string }) {
           </>
         ) : null}
 
-        {tab === "sub" ? <PortalSub token={token} client={data.client} onRotated={() => void load()} /> : null}
+        {tab === "sub" ? <PortalSub token={activeToken} client={data.client} onRotated={() => void load()} /> : null}
 
         <Suspense fallback={tab === "nodes" || tab === "traffic" || tab === "devices" ? <LoadingBlock rows={4} /> : null}>
-          {tab === "nodes" ? <PortalNodes token={token} /> : null}
-          {tab === "traffic" ? <PortalTraffic token={token} /> : null}
-          {tab === "devices" ? <PortalDevices token={token} /> : null}
+          {tab === "nodes" ? <PortalNodes token={activeToken} /> : null}
+          {tab === "traffic" ? <PortalTraffic token={activeToken} /> : null}
+          {tab === "devices" ? <PortalDevices token={activeToken} /> : null}
         </Suspense>
       </div>
     </PortalShell>

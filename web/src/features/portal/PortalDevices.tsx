@@ -70,7 +70,7 @@ export default function PortalDevices({ token }: { token: string }) {
     let active = true;
     (async () => {
       try {
-        const next = await portalGet<DevicesResponse>("devices", token);
+        const next = await portalGet<DevicesResponse>("devices");
         if (active) setData(next);
       } catch (reason) {
         if (active) setError(reason instanceof PortalError ? reason.message : "加载失败");

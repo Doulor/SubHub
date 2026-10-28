@@ -4,7 +4,7 @@ import { Check, Copy, Eye, EyeOff, QrCode, RefreshCw, TriangleAlert } from "luci
 import { Badge, Panel } from "../../components/ui/Primitives";
 import { Button, IconButton } from "../../components/ui/Button";
 import { cn } from "../../lib/utils";
-import { portalPost, type PortalClient } from "../../lib/portal";
+import { portalPost, rememberPortalToken, type PortalClient } from "../../lib/portal";
 
 const FORMATS = [
   { key: "clash", label: "Clash", hint: "Clash Verge / mihomo / Stash" },
@@ -61,8 +61,9 @@ export function PortalSub({
     setRotateError(null);
     try {
       const result = await portalPost<{ ok: boolean; token: string }>("rotate", token);
-      // 新 token 生效后原地址就废了，直接换到新地址
-      window.location.replace(`/me/${result.token}`);
+      // 新 token 只更新本标签页会话；地址栏保持 /me，不暴露新凭据。
+      rememberPortalToken(result.token);
+      window.location.replace("/me");
     } catch (reason) {
       setRotateError(reason instanceof Error ? reason.message : "重置失败");
       setRotating(false);
