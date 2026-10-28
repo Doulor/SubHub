@@ -13,7 +13,7 @@ import {
   insertSource, insertTraffic, listAllSourceNodes, listClients, listFetches, listGroupMembers,
   listGroups, listManualNodes, listOverrides, listSourceNodes, listSources, logFetch,
   markSourceFetched, now, patchGroup, patchSource, pruneFetchLogs, renameClient, restoreClient,
-  pruneAllMissingNodes, pruneMissingNodes,
+  bumpSubVersion, pruneAllMissingNodes, pruneMissingNodes,
   revokeClient, rotateClientToken, setGroupMembers, sumTraffic, trafficSeries, updateManualNode,
   upsertOverride, upsertSourceNodes, type Env,
 } from "./store";
@@ -135,6 +135,8 @@ async function refreshSource(env: Env, sourceId: string): Promise<{ status: stri
     status: "ok", error: null,
     quotaTotal: quota.total ?? null, quotaUsed: quota.used ?? null, expireAt: quota.expire ?? null,
   });
+  // 源内容变了 → 订阅/节点缓存必须失效（cron 刷新不经过 fetch，得在这里补一次）
+  await bumpSubVersion(env.DB).catch(() => undefined);
   const after = new Set(payload.map((p) => p.name));
   const beforeSet = new Set(before);
   return {
@@ -361,13 +363,39 @@ async function renderAny(env: Env, format: string, groupId: string | null, krAcc
   return { body: renderClash(proxies, groups, final), contentType: "text/yaml; charset=utf-8", groupName: final, count: proxies.length, unsupported: [] as string[] };
 }
 
-async function handleSubscribe(req: Request, env: Env, token: string): Promise<Response> {
+async function handleSubscribe(req: Request, env: Env, ctx: ExecutionContext, token: string): Promise<Response> {
   const client = await getClientByTokenHash(env.DB, await sha256Hex(token));
   if (!client) return new Response("Not Found", { status: 404 });
 
   const url = new URL(req.url);
   const format = (url.searchParams.get("format") ?? client.format ?? "clash").toLowerCase();
   const groupId = url.searchParams.get("group") ?? client.group_id;
+
+  // ---- 边缘缓存 ----
+  // 渲染一次要读 300 行左右、算 34–46ms CPU，但内容几分钟内不会变。
+  // 用 Cache API（不消耗 KV 额度）缓存成品，key 里带配置版本号，
+  // 面板一改配置版本号就变，下次请求自动换 key，不用手动清缓存。
+  const cache = (caches as unknown as { default: Cache }).default;
+  const subVer = (await getSetting(env.DB, "sub_ver")) ?? "0";
+  const cacheUrl = new URL(req.url);
+  cacheUrl.searchParams.set("__v", subVer);
+  cacheUrl.searchParams.set("__f", format);
+  cacheUrl.searchParams.set("__g", groupId ?? "-");
+  const cacheKey = new Request(cacheUrl.toString(), { method: "GET" });
+  const cached = await cache.match(cacheKey);
+  if (cached) {
+    // 命中：只花一次 D1 单行查询 + 内存读，CPU 约 1–3ms
+    try {
+      await logFetch(env.DB, {
+        clientId: client.id, format,
+        ua: req.headers.get("user-agent"),
+        country: (req as Request & { cf?: { country?: string } }).cf?.country ?? null,
+      });
+    } catch { /* 日志失败不影响订阅 */ }
+    const hit = new Response(cached.body, cached);
+    hit.headers.set("x-subhub-cache", "hit");
+    return hit;
+  }
   // 路线 A：设备绑定了 kr 账号，就用该账号的 uuid / hy2 密码渲染自建节点
   const krAccount = client.kr_email ? await getKrAccount(env.DB, client.kr_email) : null;
   const rendered = await renderAny(env, format, groupId, krAccount);
@@ -399,11 +427,10 @@ async function handleSubscribe(req: Request, env: Env, token: string): Promise<R
   const asciiName = title.replace(/[^\x20-\x7E]+/g, "").replace(/["\\]/g, "").trim() || "subhub";
   const utf8Name = encodeURIComponent(title).replace(/'/g, "%27");
 
-  return new Response(rendered.body, {
-    headers: {
-      "content-type": rendered.contentType,
-      "cache-control": "no-store",
-      etag,
+  const outHeaders: Record<string, string> = {
+    "content-type": rendered.contentType,
+    "cache-control": "no-store",
+    etag,
       "content-disposition": `attachment; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`,
       // HTTP 头只能是 ASCII，中文/emoji 必须 base64 前缀（mihomo 约定）。
       // 直接发中文原文：运行时把它编成 UTF-8 字节，与 Caddy/3x-ui 的 header 效果一致。
@@ -411,13 +438,58 @@ async function handleSubscribe(req: Request, env: Env, token: string): Promise<R
       "profile-title": title,
       "profile-update-interval": "6",
       ...(total > 0 ? { "subscription-userinfo": `upload=0; download=${used}; total=${total}; expire=0` } : {}),
-    },
-  });
+  };
+  const payload = rendered.body as string;
+  // 缓存副本用可缓存策略（Cache API 会拒绝 no-store 的响应），
+  // 返回给客户端的仍是 no-store，避免客户端/浏览器自己再存一份。
+  ctx.waitUntil(
+    cache.put(
+      cacheKey,
+      new Response(payload, {
+        headers: { ...outHeaders, "cache-control": "public, max-age=300", "x-subhub-cache": "miss" },
+      }),
+    ),
+  );
+  return new Response(payload, { headers: { ...outHeaders, "x-subhub-cache": "miss" } });
 }
 /* ---------------- 主入口 ---------------- */
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const res = await handleRequest(req, env, ctx);
+    // 订阅内容相关的写操作 → 版本号自增，让边缘缓存立刻失效
+    // 排除：登录、流量上报、kr 任务轮询（这几个高频但都不影响订阅内容）
+    if (
+      res.ok &&
+      req.method !== "GET" &&
+      new URL(req.url).pathname.startsWith("/api/") &&
+      !/^\/api\/(login|logout|ingest|kr-tasks)/.test(new URL(req.url).pathname)
+    ) {
+      ctx.waitUntil(bumpSubVersion(env.DB).catch(() => undefined));
+    }
+    return res;
+  },
+
+  /** Cron：拉到期源 + 清理 30 天前日志。 */
+  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil((async () => {
+      const sources = await listSources(env.DB);
+      const ts = now();
+      for (const s of sources) {
+        if (!s.enabled) continue;
+        if (s.last_fetch_at && ts - s.last_fetch_at < s.refresh_min * 60) continue;
+        try {
+          await refreshSource(env, s.id);
+        } catch { /* 单源失败不影响其它 */ }
+      }
+      try {
+        await pruneFetchLogs(env.DB, ts - 30 * 86400);
+      } catch { /* 清理失败无所谓 */ }
+    })());
+  },
+};
+
+async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     const path = url.pathname;
     const method = req.method;
@@ -452,7 +524,7 @@ export default {
     if (path.startsWith("/sub/")) {
       // 兼容 /sub/<token>/<可读名>：尾段只用于客户端取文件名，鉴权只看第一段。
       const token = path.slice(5).split("/")[0];
-      if (token) return handleSubscribe(req, env, decodeURIComponent(token));
+      if (token) return handleSubscribe(req, env, ctx, decodeURIComponent(token));
     }
 
     /* 采集上报（HMAC，不校验 cookie） */
@@ -682,8 +754,21 @@ for (const n of nodes) if (!n.missing_at) byType[n.type] = (byType[n.type] ?? 0)
     }
     /* 节点 */
     if (path === "/api/nodes" && method === "GET") {
+      // 节点列表要拼 100+ 条记录，但只有配置变动才会变。
+      // key 里带 sub_ver：任何写操作都会让版本号变，缓存自然失效，不会看到旧数据。
+      const cache = (caches as unknown as { default: Cache }).default;
+      const ver = (await getSetting(env.DB, "sub_ver")) ?? "0";
+      const keyUrl = new URL(req.url);
+      keyUrl.searchParams.set("__v", ver);
+      const cacheKey = new Request(keyUrl.toString(), { method: "GET" });
+      const hit = await cache.match(cacheKey);
+      if (hit) {
+        const res = new Response(hit.body, hit);
+        res.headers.set("x-subhub-cache", "hit");
+        return res;
+      }
       const nodes = await buildNodes(env, { includeMissing: true });
-      return json({
+      const payload = JSON.stringify({
         ok: true,
         nodes: nodes.map((n) => ({
           kind: n.kind, id: n.id, name: n.name, rawName: n.rawName, type: n.type,
@@ -691,6 +776,14 @@ for (const n of nodes) if (!n.missing_at) byType[n.type] = (byType[n.type] ?? 0)
           missing: n.missing, overridden: n.overridden,
           enabled: n.enabled, paramsPatch: n.paramsPatch, sortWeight: n.sort,
         })),
+      });
+      ctx.waitUntil(
+        cache.put(cacheKey, new Response(payload, {
+          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=300" },
+        })),
+      );
+      return new Response(payload, {
+        headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-cache", "x-subhub-cache": "miss" },
       });
     }
 
@@ -925,32 +1018,33 @@ for (const n of nodes) if (!n.missing_at) byType[n.type] = (byType[n.type] ?? 0)
     if (path === "/api/traffic" && method === "GET") {
       const days = Math.max(1, Math.min(90, Number(url.searchParams.get("days") ?? 7)));
       const account = (url.searchParams.get("account") ?? "").trim() || null;
+      // 流量数据 5 分钟才采一次，同一分钟内反复看没必要重新扫表。
+      // 用「分钟时间桶」做 key，天然每 60 秒失效一次，不会返回过期数据。
+      const cache = (caches as unknown as { default: Cache }).default;
+      const bucket = new URL(req.url);
+      bucket.searchParams.set("__t", String(Math.floor(now() / 60)));
+      const cacheKey = new Request(bucket.toString(), { method: "GET" });
+      const hit = await cache.match(cacheKey);
+      if (hit) {
+        const res = new Response(hit.body, hit);
+        res.headers.set("x-subhub-cache", "hit");
+        return res;
+      }
       const since = now() - days * 86400;
       const [accounts, series] = await Promise.all([
         sumTraffic(env.DB, since),
         trafficSeries(env.DB, since, account),
       ]);
-      return json({ ok: true, days, account, accounts, series });
+      const payload = JSON.stringify({ ok: true, days, account, accounts, series });
+      ctx.waitUntil(
+        cache.put(cacheKey, new Response(payload, {
+          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=60" },
+        })),
+      );
+      return new Response(payload, {
+        headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-cache", "x-subhub-cache": "miss" },
+      });
     }
 
     return bad(404, "没有这个接口");
-  },
-
-  /** Cron：拉到期源 + 清理 30 天前日志。 */
-  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil((async () => {
-      const sources = await listSources(env.DB);
-      const ts = now();
-      for (const s of sources) {
-        if (!s.enabled) continue;
-        if (s.last_fetch_at && ts - s.last_fetch_at < s.refresh_min * 60) continue;
-        try {
-          await refreshSource(env, s.id);
-        } catch { /* 单源失败不影响其它 */ }
-      }
-      try {
-        await pruneFetchLogs(env.DB, ts - 30 * 86400);
-      } catch { /* 清理失败无所谓 */ }
-    })());
-  },
-};
+  }

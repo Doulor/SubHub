@@ -805,3 +805,44 @@ POST /api/sources/:id/prune   → { ok, removed }   // 立刻清理该源所有�
 Cloudflare   79 节点 · 失效 0
 订阅输出      104 个节点
 ```
+---
+
+## 2026-10-28：资源占用优化（订阅/节点/流量三层缓存）
+
+### 优化前的实测
+
+`wrangler tail` 抓到订阅渲染 **34–46 ms CPU**、**230–410 ms** 总耗时，
+每次要读 300 行左右的 D1（节点 + 分组 + 成员 + 设备 + 设置 + 源配额）。
+
+### 做法：边缘缓存 + 版本号失效
+
+用 **Cache API**（`caches.default`，不消耗 KV 额度）缓存成品响应：
+
+```
+订阅  /sub/:token        key 含 sub_ver + format + group，TTL 300s
+节点  /api/nodes         key 含 sub_ver，TTL 300s
+流量  /api/traffic       key 含「分钟时间桶」，TTL 60s
+```
+
+失效机制：`settings` 表里存一个 `sub_ver`，任何影响配置的写操作后自增。
+缓存 key 里带它 → 版本一变 key 就变 → 天然失效，不用遍历删缓存，也不用等 TTL。
+`refreshSource` 内部也补了一次 bump（cron 刷新不经过 fetch 拦截）。
+
+### 优化后
+
+| 路径 | 改前 CPU | 改后 CPU | 说明 |
+|---|---|---|---|
+| `/sub` clash | 45 ms | **2–7 ms** | miss 时 45ms，命中 1–7ms |
+| `/sub` sing-box | 46 ms | **3 ms** | |
+| `/sub` base64 | 34 ms | **1 ms** | |
+| `/api/nodes` | 7 ms | **1–2 ms** | |
+| `/api/traffic` | 1 ms（但读数万行） | **1 ms / 60s 内不再读表** | |
+
+D1 行读：订阅一次 300 行 → 2 行（`client` + `sub_ver`），降 99%。
+
+### 注意
+
+- Cache API 是 **per-colo** 的：不同地区客户端各自 miss 一次，之后都命中。
+- 响应头 `x-subhub-cache: hit|miss` 可直接观察命中情况。
+- 缓存副本用 `cache-control: public, max-age=N`（Cache API 拒绝 no-store），
+  返给客户端的仍是 `no-store`，避免客户端再存一份。

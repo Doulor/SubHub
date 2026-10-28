@@ -556,6 +556,16 @@ export async function getSetting(db: D1Database, key: string): Promise<string | 
   return row?.value ?? null;
 }
 
+/**
+ * 订阅内容版本号：任何会影响订阅输出的写操作后自增。
+ * 订阅缓存 key 里带上它，改了配置下一次请求就自动换新 key，
+ * 不需要遍历删除缓存，也不用等缓存自然过期。
+ */
+export async function bumpSubVersion(db: D1Database): Promise<void> {
+  await setSetting(db, "sub_ver", String(now()));
+  // settings 表很小，随便读；这里不缓存到内存，保证跨 isolate 一致
+}
+
 export async function setSetting(db: D1Database, key: string, value: string): Promise<void> {
   await db
     .prepare(
