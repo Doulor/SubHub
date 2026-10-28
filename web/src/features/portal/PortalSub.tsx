@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
 import qrcode from "qrcode-generator";
-import { Check, Copy, QrCode, RefreshCw, TriangleAlert } from "lucide-react";
+import { Check, Copy, Eye, EyeOff, QrCode, RefreshCw, TriangleAlert } from "lucide-react";
 import { Badge, Panel } from "../../components/ui/Primitives";
-import { Button } from "../../components/ui/Button";
+import { Button, IconButton } from "../../components/ui/Button";
 import { cn } from "../../lib/utils";
 import { portalPost, type PortalClient } from "../../lib/portal";
 
@@ -32,6 +32,7 @@ export function PortalSub({
     FORMATS.some((f) => f.key === client.format) ? client.format : "clash",
   );
   const [copied, setCopied] = useState(false);
+  const [showFullUrl, setShowFullUrl] = useState(false);
   const [showQr, setShowQr] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [rotating, setRotating] = useState(false);
@@ -41,6 +42,9 @@ export function PortalSub({
     const base = `${window.location.origin}/sub/${token}`;
     return format === "clash" ? base : `${base}?format=${format}`;
   }, [token, format]);
+
+  // 默认把 token 部分遮起来；点眼睛才显示完整地址，避免投屏/截图时泄露。
+  const maskedUrl = useMemo(() => url.replace(token, "••••••••••••••••"), [url, token]);
 
   const svg = useMemo(() => (showQr ? qrSvg(url) : ""), [showQr, url]);
 
@@ -92,7 +96,22 @@ export function PortalSub({
           </div>
 
           <div className="flex items-stretch gap-2">
-            <input className="field mono min-w-0 flex-1 text-[11px]" readOnly value={url} onFocus={(e) => e.currentTarget.select()} />
+            <div className="relative min-w-0 flex-1">
+              <input
+                className="field mono w-full pr-10 text-[11px]"
+                readOnly
+                type={showFullUrl ? "text" : "password"}
+                value={showFullUrl ? url : maskedUrl}
+                aria-label="订阅地址"
+                onFocus={(e) => e.currentTarget.select()}
+              />
+              <IconButton
+                label={showFullUrl ? "隐藏完整订阅地址" : "显示完整订阅地址"}
+                icon={showFullUrl ? EyeOff : Eye}
+                className="absolute right-1 top-1/2 -translate-y-1/2"
+                onClick={() => setShowFullUrl((v) => !v)}
+              />
+            </div>
             <Button variant="primary" icon={copied ? Check : Copy} onClick={() => void copy()}>
               {copied ? "已复制" : "复制"}
             </Button>

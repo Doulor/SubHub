@@ -261,7 +261,13 @@ async function buildNodes(env: Env, opts: { includeMissing?: boolean; krAccount?
       // 不能在模板里另起名字，否则用户自定义的名字会被顶掉。
       const placeholderRow = manual.find((row) => row.kr_template_id === t.id);
       const placeholderOv = placeholderRow ? ov.get(`manual:${placeholderRow.id}`) : null;
-      const displayName = placeholderOv?.name_override || placeholderRow?.name || t.name;
+      // 节点名必须和手动节点库一致：参数里的 name 可能被旧编辑写过，
+      // 优先读 params.name，再回退到 manual_nodes.name，最后才是模板默认名。
+      // 否则只改手动节点名称时，分组/预览/订阅仍会看到旧名字。
+      const placeholderName = placeholderRow
+        ? String((JSON.parse(placeholderRow.params_json) as Record<string, unknown>).name ?? placeholderRow.name)
+        : t.name;
+      const displayName = placeholderOv?.name_override || placeholderName;
       params.name = displayName;
       params.type = t.type;
       params.port = t.port;
@@ -611,7 +617,6 @@ async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Pro
           if (!g.enabled) continue;
           const rows = await listGroupMembers(env.DB, g.id);
           const items: { kind: string; name: string; type?: string }[] = [];
-          let seq = 0;
           for (const r of rows) {
             if (r.ref_kind === "group") {
               const child = groups.find((x) => x.id === r.ref_id);
@@ -619,9 +624,9 @@ async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Pro
             } else if (r.ref_kind === "source_node") {
               const node = built.find((n) => n.kind === "source_node" && n.id === r.ref_id);
               if (!node || node.missing) continue;
-              seq += 1;
-              // 上游节点只露编号；被管理端改过名的露原名（那是人起的）
-              items.push({ kind: "node", name: node.overridden ? node.name : `#${String(seq).padStart(2, "0")}`, type: node.type });
+              // 显示节点「名字」；真正的连接地址/端口/凭据不在此接口返回。
+              // 名字里即使带域名（优选节点常见），也只是标签，不是连接信息。
+              items.push({ kind: "node", name: node.name, type: node.type });
             } else {
               const node = built.find((n) => n.kind === "manual" && n.id === r.ref_id);
               if (node) items.push({ kind: "node", name: node.name, type: node.type });

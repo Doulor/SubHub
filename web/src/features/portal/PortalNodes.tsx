@@ -99,8 +99,7 @@ export default function PortalNodes({ token }: { token: string }) {
       </Panel>
 
       <p className="px-1 text-[10px] leading-relaxed text-muted">
-        上游订阅来的节点只显示编号（如 #01），它们的名称里的域名不会展示；
-        名称能看懂的（比如你自己起的备注）照原样显示。
+        这里展示的是节点名称和协议，不包含连接地址、端口或凭据；分组类型说明客户端的选择方式。
       </p>
     </>
   );
