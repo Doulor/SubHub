@@ -13,7 +13,7 @@ import {
   insertSource, insertTraffic, listAllSourceNodes, listClients, listFetches, listGroupMembers,
   listGroups, listManualNodes, listOverrides, listSourceNodes, listSources, logFetch,
   markSourceFetched, now, patchGroup, patchSource, pruneFetchLogs, renameClient, restoreClient,
-  bumpSubVersion, pruneAllMissingNodes, pruneMissingNodes,
+  bumpSubVersion, pruneAllMissingNodes, pruneMissingNodes, sumTrafficForAccount,
   revokeClient, rotateClientToken, setGroupMembers, sumTraffic, trafficSeries, updateManualNode,
   upsertOverride, upsertSourceNodes, type Env,
 } from "./store";
@@ -531,6 +531,131 @@ async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Pro
       // 兼容 /sub/<token>/<可读名>：尾段只用于客户端取文件名，鉴权只看第一段。
       const token = path.slice(5).split("/")[0];
       if (token) return handleSubscribe(req, env, ctx, decodeURIComponent(token));
+    }
+
+    /* ---------------- 客户面板（token 即身份，不校验 cookie） ----------------
+       每个设备用自己订阅链接里的 token 访问 /me/<token>。
+       这些接口只回该设备自己的数据，不接受跨设备查询。 */
+    const meMatch = path.match(/^\/api\/me(?:\/([a-z]+))?$/);
+    if (meMatch) {
+      const action = meMatch[1] ?? "overview";
+      // GET 从 query 取 token，POST 从 body 取
+      let token = url.searchParams.get("token") ?? "";
+      if (method === "POST") {
+        try {
+          const b = await body<{ token?: string }>(req);
+          token = String(b.token ?? token);
+        } catch { /* body 解析失败就用 query 里的 */ }
+      }
+      if (!token) return bad(401, "缺少订阅凭据");
+      const client = await getClientByTokenHash(env.DB, await sha256Hex(token));
+      if (!client) return bad(404, "订阅不存在或已停用");
+
+      // ---- 重置订阅链接（用户自助）----
+      if (action === "rotate" && method === "POST") {
+        const next = randomToken();
+        await rotateClientToken(env.DB, client.id, await sha256Hex(next), await encryptText(next, env.CRYPTO_KEY));
+        ctx.waitUntil(bumpSubVersion(env.DB).catch(() => undefined));
+        return json({ ok: true, token: next });
+      }
+
+      const krEmail = client.kr_email ?? null;
+      const ts = now();
+
+      // ---- 总览 ----
+      if (action === "overview") {
+        const month = await (krEmail ? sumTrafficForAccount(env.DB, krEmail, ts - 30 * 86400) : Promise.resolve({ up: 0, down: 0, samples: 0 }));
+        const today = await (krEmail ? sumTrafficForAccount(env.DB, krEmail, ts - 86400) : Promise.resolve({ up: 0, down: 0, samples: 0 }));
+        const built = await buildNodes(env);
+        const groups = await listGroups(env.DB);
+        let lastFetch: { ts: number; ua: string | null; country: string | null } | null = null;
+        try {
+          const row = await env.DB
+            .prepare("SELECT ts, ua, country FROM fetch_logs WHERE client_id = ? ORDER BY ts DESC LIMIT 1")
+            .bind(client.id)
+            .first<{ ts: number; ua: string | null; country: string | null }>();
+          lastFetch = row ?? null;
+        } catch { /* 没有记录就算了 */ }
+        const kr = krEmail ? await getKrAccount(env.DB, krEmail) : null;
+        return json({
+          ok: true,
+          client: {
+            name: client.name,
+            format: client.format,
+            createdAt: client.created_at,
+            krEmail,
+          },
+          traffic: {
+            today: { up: today.up, down: today.down },
+            month: { up: month.up, down: month.down },
+            samples: month.samples,
+          },
+          lastFetch,
+          nodes: { total: built.filter((n) => n.enabled && !n.missing).length, groups: groups.length },
+          selfHosted: kr ? { hasUuid: Boolean(kr.uuid), hasHy2: Boolean(kr.hy2_password) } : null,
+        });
+      }
+
+      // ---- 流量曲线 ----
+      if (action === "traffic") {
+        const days = Math.max(1, Math.min(90, Number(url.searchParams.get("days") ?? 7)));
+        if (!krEmail) return json({ ok: true, days, series: [], totals: { up: 0, down: 0 } });
+        const since = ts - days * 86400;
+        const [series, totals] = await Promise.all([
+          trafficSeries(env.DB, since, krEmail),
+          sumTrafficForAccount(env.DB, krEmail, since),
+        ]);
+        return json({ ok: true, days, series, totals: { up: totals.up, down: totals.down } });
+      }
+
+      // ---- 节点结构（脱敏：不给 server/端口/凭据/路径）----
+      if (action === "nodes") {
+        const built = await buildNodes(env);
+        const groups = await listGroups(env.DB);
+        const out: { name: string; type: string; count: number; items: { kind: string; name: string; type?: string }[] }[] = [];
+        for (const g of groups) {
+          if (!g.enabled) continue;
+          const rows = await listGroupMembers(env.DB, g.id);
+          const items: { kind: string; name: string; type?: string }[] = [];
+          for (const r of rows) {
+            if (r.ref_kind === "group") {
+              const child = groups.find((x) => x.id === r.ref_id);
+              if (child) items.push({ kind: "group", name: child.name });
+            } else if (r.ref_kind === "source_node") {
+              const node = built.find((n) => n.kind === "source_node" && n.id === r.ref_id);
+              if (!node || node.missing) continue;
+              // 显示节点「名字」；真正的连接地址/端口/凭据不在此接口返回。
+              // 名字里即使带域名（优选节点常见），也只是标签，不是连接信息。
+              items.push({ kind: "node", name: node.name, type: node.type });
+            } else {
+              const node = built.find((n) => n.kind === "manual" && n.id === r.ref_id);
+              if (node) items.push({ kind: "node", name: node.name, type: node.type });
+            }
+          }
+          out.push({ name: g.name, type: g.type, count: items.filter((i) => i.kind === "node").length, items });
+        }
+        return json({ ok: true, groups: out });
+      }
+
+      // ---- 设备记录：按客户端聚合这个订阅链接的使用情况 ----
+      if (action === "devices") {
+        const logs = await listFetches(env.DB, client.id, 500);
+        const totals = new Map<string, { ua: string; format: string | null; country: string | null; firstSeen: number; lastSeen: number; count: number }>();
+        for (const log of logs) {
+          const ua = (log.ua ?? "").trim() || "未知客户端";
+          const current = totals.get(ua) ?? { ua, format: log.format, country: log.country, firstSeen: log.ts, lastSeen: log.ts, count: 0 };
+          current.count += 1;
+          current.firstSeen = Math.min(current.firstSeen, log.ts);
+          current.lastSeen = Math.max(current.lastSeen, log.ts);
+          // 同一客户端可能跨地区使用，地区显示最近一次记录。
+          current.country = log.country;
+          current.format = log.format;
+          totals.set(ua, current);
+        }
+        return json({ ok: true, devices: [...totals.values()].sort((a, b) => b.lastSeen - a.lastSeen), recent: logs.slice(0, 30) });
+      }
+
+      return bad(404, "没有这个接口");
     }
 
     /* 采集上报（HMAC，不校验 cookie） */
