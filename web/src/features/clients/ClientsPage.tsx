@@ -1,4 +1,4 @@
-import { ExternalLink, Check, Clipboard, Clock3, Code2, Copy, Eye, KeyRound, Laptop, Plus, RefreshCw, RotateCcw, ShieldOff, Smartphone, Tag, Trash2, UserPlus } from "lucide-react";
+import { Check, Clipboard, Clock3, Code2, Copy, Eye, KeyRound, Laptop, Plus, RefreshCw, RotateCcw, ShieldOff, Smartphone, Tag, Trash2, UserPlus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useApp } from "../../app/AppContext";
 import { api } from "../../lib/api";
@@ -97,20 +97,6 @@ export default function ClientsPage() {
       notify("error", "复制失败", errorMessage(reason));
     }
   };
-  /** 复制客户面板地址（/me/<token>），给用户自己看流量和订阅用 */
-  const copyPortalLink = async (client: Client) => {
-    try {
-      const { url } = await api.clientLink(client.id);
-      const token = url.split("/sub/")[1]?.split(/[/?#]/)[0] ?? "";
-      if (!token) throw new Error("解析不到订阅凭据");
-      const portal = `${window.location.origin}/me/${token}`;
-      await navigator.clipboard.writeText(portal);
-      notify("success", "面板链接已复制", `${client.name} · 打开后可以自己看流量、换格式`);
-    } catch (reason) {
-      notify("error", "复制失败", errorMessage(reason));
-    }
-  };
-
   const copy = async (value: string) => {
     try { await navigator.clipboard.writeText(value); setCopied(true); notify("success", "订阅链接已复制", "请只保存到可信任的设备中"); }
     catch { notify("error", "复制失败", "请手动选中链接复制"); }
@@ -191,7 +177,6 @@ export default function ClientsPage() {
           <div className="mb-4 min-w-0"><div className="text-[9px] text-muted">默认出口</div><div className="mt-1 truncate text-[11px]">{client.groupName ?? `跟随系统默认组${defaultGroup ? `（${defaultGroup.name}）` : ""}`}</div></div>
           <div className="mt-auto flex flex-wrap items-center gap-1.5 border-t border-[#f0f0f0] pt-3">
             <Button size="sm" icon={Copy} disabled={Boolean(client.revokedAt)} onClick={() => void copyExistingLink(client)}>复制链接</Button>
-                <Button size="sm" icon={ExternalLink} disabled={Boolean(client.revokedAt)} onClick={() => void copyPortalLink(client)}>面板</Button>
             <Button size="sm" icon={Eye} onClick={() => { previewData.setData(null); setPreview({ client, format: client.format }); }}>预览</Button>
             <Button size="sm" icon={Clock3} onClick={() => setLogsFor(client)}>记录</Button>
             {!client.revokedAt ? <Button size="sm" variant="danger" icon={ShieldOff} disabled={busy} onClick={() => setConfirm({ client, action: "revoke" })}>吊销</Button> : <Button size="sm" icon={RotateCcw} loading={busy} onClick={async () => { setBusy(true); try { await api.updateClient(client.id, { action: "restore" }); notify("success", "钥匙已恢复", client.name); await reload(true); } catch (reason) { notify("error", "恢复失败", errorMessage(reason)); } finally { setBusy(false); } }}>恢复使用</Button>}
