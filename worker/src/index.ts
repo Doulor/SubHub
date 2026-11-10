@@ -415,8 +415,9 @@ async function handleSubscribe(req: Request, env: Env, ctx: ExecutionContext, to
         country: (req as Request & { cf?: { country?: string } }).cf?.country ?? null,
       });
     } catch { /* 日志失败不影响订阅 */ }
-    const hit = new Response(cached.body, cached);
-    hit.headers.set("x-subhub-cache", "hit");
+    const hit = new Response(cached.body, {
+      headers: { ...Object.fromEntries(cached.headers), "cache-control": "no-store", "x-subhub-cache": "hit" },
+    });
     return hit;
   }
   // 路线 A：设备绑定了 kr 账号，就用该账号的 uuid / hy2 密码渲染自建节点
@@ -920,21 +921,11 @@ for (const n of nodes) if (!n.missing_at) byType[n.type] = (byType[n.type] ?? 0)
     }
     /* 节点 */
     if (path === "/api/nodes" && method === "GET") {
-      // 节点列表要拼 100+ 条记录，但只有配置变动才会变。
-      // key 里带 sub_ver：任何写操作都会让版本号变，缓存自然失效，不会看到旧数据。
-      const cache = (caches as unknown as { default: Cache }).default;
-      const ver = (await getSetting(env.DB, "sub_ver")) ?? "0";
-      const keyUrl = new URL(req.url);
-      keyUrl.searchParams.set("__v", ver);
-      const cacheKey = new Request(keyUrl.toString(), { method: "GET" });
-      const hit = await cache.match(cacheKey);
-      if (hit) {
-        const res = new Response(hit.body, hit);
-        res.headers.set("x-subhub-cache", "hit");
-        return res;
-      }
+      // 管理端必须看到实时数据：这里不做任何缓存。
+      // （曾经用 Cache API 缓存过，结果 Cloudflare 边缘把旧快照存了 4 小时，
+      //   清理完失效节点后页面还显示几百条，非常容易误导。）
       const nodes = await buildNodes(env, { includeMissing: true });
-      const payload = JSON.stringify({
+      return json({
         ok: true,
         nodes: nodes.map((n) => ({
           kind: n.kind, id: n.id, name: n.name, rawName: n.rawName, type: n.type,
@@ -942,15 +933,7 @@ for (const n of nodes) if (!n.missing_at) byType[n.type] = (byType[n.type] ?? 0)
           missing: n.missing, overridden: n.overridden,
           enabled: n.enabled, paramsPatch: n.paramsPatch, sortWeight: n.sort,
         })),
-      });
-      ctx.waitUntil(
-        cache.put(cacheKey, new Response(payload, {
-          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=300" },
-        })),
-      );
-      return new Response(payload, {
-        headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-cache", "x-subhub-cache": "miss" },
-      });
+      }, { headers: { "cache-control": "no-store" } });
     }
 
     if (path === "/api/nodes/manual" && method === "POST") {
@@ -1184,32 +1167,14 @@ for (const n of nodes) if (!n.missing_at) byType[n.type] = (byType[n.type] ?? 0)
     if (path === "/api/traffic" && method === "GET") {
       const days = Math.max(1, Math.min(90, Number(url.searchParams.get("days") ?? 7)));
       const account = (url.searchParams.get("account") ?? "").trim() || null;
-      // 流量数据 5 分钟才采一次，同一分钟内反复看没必要重新扫表。
-      // 用「分钟时间桶」做 key，天然每 60 秒失效一次，不会返回过期数据。
-      const cache = (caches as unknown as { default: Cache }).default;
-      const bucket = new URL(req.url);
-      bucket.searchParams.set("__t", String(Math.floor(now() / 60)));
-      const cacheKey = new Request(bucket.toString(), { method: "GET" });
-      const hit = await cache.match(cacheKey);
-      if (hit) {
-        const res = new Response(hit.body, hit);
-        res.headers.set("x-subhub-cache", "hit");
-        return res;
-      }
+      // 管理端实时数据不做边缘缓存：Cache API 的响应会被 Cloudflare 存成
+      // 公开缓存（实测 max-age 被拉长到 4 小时），改了数据页面还显示旧的。
       const since = now() - days * 86400;
       const [accounts, series] = await Promise.all([
         sumTraffic(env.DB, since),
         trafficSeries(env.DB, since, account),
       ]);
-      const payload = JSON.stringify({ ok: true, days, account, accounts, series });
-      ctx.waitUntil(
-        cache.put(cacheKey, new Response(payload, {
-          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=60" },
-        })),
-      );
-      return new Response(payload, {
-        headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-cache", "x-subhub-cache": "miss" },
-      });
+      return json({ ok: true, days, account, accounts, series }, { headers: { "cache-control": "no-store" } });
     }
 
     return bad(404, "没有这个接口");
