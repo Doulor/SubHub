@@ -1,4 +1,4 @@
-import { Check, Clipboard, Clock3, Code2, Copy, Eye, KeyRound, Laptop, Plus, RefreshCw, RotateCcw, ShieldOff, Smartphone, Tag, Trash2, UserPlus } from "lucide-react";
+import { Check, Clipboard, Clock3, Code2, Copy, Eye, Gauge, KeyRound, Laptop, Plus, RefreshCw, RotateCcw, ShieldOff, Smartphone, Tag, Trash2, UserPlus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useApp } from "../../app/AppContext";
 import { api } from "../../lib/api";
@@ -41,6 +41,10 @@ export default function ClientsPage() {
   const settings = useRemote(api.getSettings, [refreshKey]);
   const [titleDraft, setTitleDraft] = useState("");
   const [savingTitle, setSavingTitle] = useState(false);
+  // 客户端显示的流量数字（GB），只影响展示，不影响真实用量统计
+  const [totalDraft, setTotalDraft] = useState("");
+  const [usedDraft, setUsedDraft] = useState("");
+  const [savingTraffic, setSavingTraffic] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [accountName, setAccountName] = useState("");
   const [creatingAccount, setCreatingAccount] = useState(false);
@@ -62,12 +66,44 @@ export default function ClientsPage() {
     }
   };
   useEffect(() => {
-    if (settings.data) setTitleDraft(settings.data.profileTitle);
+    if (!settings.data) return;
+    setTitleDraft(settings.data.profileTitle);
+    // 字节 → GB（保留 2 位小数，去掉末尾多余的 0）
+    const toGb = (raw: string) => {
+      const n = Number(raw);
+      if (!raw || !Number.isFinite(n) || n <= 0) return "";
+      return String(Number((n / 1024 ** 3).toFixed(2)));
+    };
+    setTotalDraft(toGb(settings.data.trafficTotal));
+    setUsedDraft(toGb(settings.data.trafficUsed));
   }, [settings.data]);
+
+  /** GB 输入 → 字节字符串；留空返回空串（表示不覆盖） */
+  const gbToBytes = (value: string): string => {
+    const n = Number(value.trim());
+    if (!value.trim() || !Number.isFinite(n) || n <= 0) return "";
+    return String(Math.round(n * 1024 ** 3));
+  };
+
+  const saveTraffic = async () => {
+    setSavingTraffic(true);
+    try {
+      await api.saveSettings({
+        trafficTotal: gbToBytes(totalDraft),
+        trafficUsed: gbToBytes(usedDraft),
+      });
+      notify("success", "流量显示已保存", totalDraft.trim() ? `总量 ${totalDraft} GB` : "已恢复自动汇总");
+      await settings.reload(true);
+    } catch (reason) {
+      notify("error", "保存失败", errorMessage(reason));
+    } finally {
+      setSavingTraffic(false);
+    }
+  };
   const saveTitle = async () => {
     setSavingTitle(true);
     try {
-      const result = await api.saveSettings(titleDraft.trim());
+      const result = await api.saveSettings({ profileTitle: titleDraft.trim() });
       notify("success", "订阅标题已保存", result.profileTitle || "已清空，将回退为设备名");
       await settings.reload(true);
     } catch (reason) {
@@ -158,6 +194,51 @@ export default function ClientsPage() {
             onKeyDown={(event) => { if (event.key === "Enter") void saveTitle(); }}
           />
           <Button variant="primary" loading={savingTitle} onClick={() => void saveTitle()}>保存</Button>
+        </div>
+      </section>
+
+      <section className="paper flex flex-col gap-3 p-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <Gauge size={14} className="text-[#6e8e77]" />
+              <h2 className="text-[13px] font-semibold">流量显示</h2>
+              <Badge tone={settings.data?.trafficTotal ? "coral" : "neutral"}>
+                {settings.data?.trafficTotal ? "自定义中" : "自动汇总"}
+              </Badge>
+            </div>
+            <p className="mt-1 text-[10px] leading-5 text-muted">
+              客户端订阅页看到的「已用 / 总量」数字，写进 <span className="mono">subscription-userinfo</span>；
+              只是展示，不影响真实流量统计。留空则按订阅源自动汇总。
+            </p>
+          </div>
+          <div className="flex w-full shrink-0 flex-wrap items-center gap-2 sm:w-auto">
+            <label className="flex items-center gap-1.5 text-[10px] text-muted">
+              总量
+              <input
+                className="field mono w-24 text-right"
+                inputMode="decimal"
+                placeholder="自动"
+                value={totalDraft}
+                onChange={(event) => setTotalDraft(event.target.value.replace(/[^\d.]/g, ""))}
+                onKeyDown={(event) => { if (event.key === "Enter") void saveTraffic(); }}
+              />
+              GB
+            </label>
+            <label className="flex items-center gap-1.5 text-[10px] text-muted">
+              已用
+              <input
+                className="field mono w-24 text-right"
+                inputMode="decimal"
+                placeholder="自动"
+                value={usedDraft}
+                onChange={(event) => setUsedDraft(event.target.value.replace(/[^\d.]/g, ""))}
+                onKeyDown={(event) => { if (event.key === "Enter") void saveTraffic(); }}
+              />
+              GB
+            </label>
+            <Button variant="primary" loading={savingTraffic} onClick={() => void saveTraffic()}>保存</Button>
+          </div>
         </div>
       </section>
 

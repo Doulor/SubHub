@@ -430,8 +430,13 @@ async function handleSubscribe(req: Request, env: Env, ctx: ExecutionContext, to
   }
 
   const sources = await listSources(env.DB);
-  const total = sources.reduce((s, x) => s + (x.quota_total ?? 0), 0);
-  const used = sources.reduce((s, x) => s + (x.quota_used ?? 0), 0);
+  let total = sources.reduce((s, x) => s + (x.quota_total ?? 0), 0);
+  let used = sources.reduce((s, x) => s + (x.quota_used ?? 0), 0);
+  // 面板里可以手填流量数字（客户端只看展示，不影响真实用量）；留空则按订阅源汇总。
+  const customTotal = (await getSetting(env.DB, "traffic_total"))?.trim() ?? "";
+  const customUsed = (await getSetting(env.DB, "traffic_used"))?.trim() ?? "";
+  if (customTotal && Number.isFinite(Number(customTotal))) total = Number(customTotal);
+  if (customUsed && Number.isFinite(Number(customUsed))) used = Number(customUsed);
 
   try {
     await logFetch(env.DB, {
@@ -800,20 +805,38 @@ async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Pro
       });
     }
 
-    /* 全局设置（订阅标题等） */
+    /* 全局设置（订阅标题、流量显示等） */
     if (path === "/api/settings") {
       if (method === "GET") {
         return json({
           ok: true,
           profileTitle: (await getSetting(env.DB, "profile_title")) ?? "",
+          // 客户端订阅里显示的流量数字（字节）。空字符串＝不覆盖，用订阅源汇总值。
+          trafficTotal: (await getSetting(env.DB, "traffic_total")) ?? "",
+          trafficUsed: (await getSetting(env.DB, "traffic_used")) ?? "",
         });
       }
       if (method === "PUT") {
-        const b = await body<{ profileTitle: string }>(req);
-        const title = String(b.profileTitle ?? "").trim();
-        if (title.length > 80) return bad(400, "订阅标题最多 80 个字符");
-        await setSetting(env.DB, "profile_title", title);
-        return json({ ok: true, profileTitle: title });
+        const b = await body<{ profileTitle?: string; trafficTotal?: string; trafficUsed?: string }>(req);
+        if (b.profileTitle !== undefined) {
+          const title = String(b.profileTitle ?? "").trim();
+          if (title.length > 80) return bad(400, "订阅标题最多 80 个字符");
+          await setSetting(env.DB, "profile_title", title);
+        }
+        // 流量只允许留空或非负整数（字节）；留空表示恢复自动汇总。
+        for (const [field, key] of [["trafficTotal", "traffic_total"], ["trafficUsed", "traffic_used"]] as const) {
+          const raw = b[field];
+          if (raw === undefined) continue;
+          const value = String(raw ?? "").trim();
+          if (value && (!/^\d+$/.test(value))) return bad(400, "流量必须是字节数（非负整数）");
+          await setSetting(env.DB, key, value);
+        }
+        return json({
+          ok: true,
+          profileTitle: (await getSetting(env.DB, "profile_title")) ?? "",
+          trafficTotal: (await getSetting(env.DB, "traffic_total")) ?? "",
+          trafficUsed: (await getSetting(env.DB, "traffic_used")) ?? "",
+        });
       }
     }
 

@@ -13,6 +13,14 @@ import type {
   Traffic,
 } from "./types";
 
+/** 全局设置：订阅标题 + 客户端显示的流量数字（字节，空字符串表示不覆盖） */
+export interface SettingsPayload {
+  ok?: boolean;
+  profileTitle: string;
+  trafficTotal: string;
+  trafficUsed: string;
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -170,10 +178,10 @@ export const api = {
       body: JSON.stringify({ email }),
     }),
 
-  /** 全局设置：订阅标题（客户端导入后显示的订阅名称，所有设备共用） */
-  getSettings: () => request<{ ok: boolean; profileTitle: string }>("/api/settings"),
-  saveSettings: (profileTitle: string) =>
-    request<{ ok: boolean; profileTitle: string }>("/api/settings", json("PUT", { profileTitle })),
+  /** 全局设置：订阅标题 + 客户端显示的流量数字（所有设备共用） */
+  getSettings: () => request<SettingsPayload>("/api/settings"),
+  saveSettings: (value: Partial<SettingsPayload>) =>
+    request<SettingsPayload & { ok: boolean }>("/api/settings", json("PUT", value)),
 
   preview: (format: Format, group?: string) =>
     request<Preview>(`/api/preview?format=${format}${group ? `&group=${encodeURIComponent(group)}` : ""}`),
