@@ -358,11 +358,15 @@ async function buildGroups(env: Env, nodes: BuiltNode[], groupId: string | null)
       name: g.name,
       type: g.type,
       params: g.params_json ? (JSON.parse(g.params_json) as Record<string, unknown>) : {},
-      members: members.length ? members : nodes.map((n) => n.name),
+      // 空组就输出空成员：以前会兜底塞进全部节点，看起来像是"这个组有 100 多个节点"，
+      // 实际是假象，也让人分不清组到底是空的还是真有配置。
+      // Clash 不接受 proxies: []，所以空组用一个 DIRECT 占位，一眼能看出这个组没配内容。
+      members: members.length ? members : ["DIRECT"],
     });
   }
 
   if (!specs.length) {
+    // 一个分组都没有时才生成默认组（否则空组会重复整份节点列表）
     specs.push({ name: "Doulor帮你选好啦", type: "select", params: {}, members: nodes.map((n) => n.name) });
   }
   return { groups: specs, final: target ? target.name : specs[0].name };
