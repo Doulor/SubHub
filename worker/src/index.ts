@@ -144,7 +144,9 @@ async function refreshSource(env: Env, sourceId: string): Promise<{ status: stri
     seen.add(fp);
     payload.push({ fingerprint: fp, name: node.name, type: node.type, paramsJson: JSON.stringify(node.params) });
   }
-  await upsertSourceNodes(env.DB, sourceId, payload);
+  const stats = await upsertSourceNodes(env.DB, sourceId, payload);
+  // 认领数量 > 0 说明有节点换了端口/凭据但复用了旧 id，分组引用因此没断。
+  if (stats.reused) console.log(`[source] ${sourceId} reused=${stats.reused} inserted=${stats.inserted} updated=${stats.updated}`);
   // 消失超过 12 小时才判定真失效并物理删除（新节点由上面的 upsert 自动加入）
   // 用时间而不是次数，是为了避免上游偶发抽风时误删；这段时间内节点只是不参与订阅输出。
   try { await pruneMissingNodes(env.DB, sourceId, now() - 12 * 3600); } catch { /* 清理失败不影响刷新结果 */ }

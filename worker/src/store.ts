@@ -145,29 +145,102 @@ export async function deleteSource(db: D1Database, id: string): Promise<void> {
 
 /* ---------- 节点 ---------- */
 
+/**
+ * 写入一次抓取到的节点。
+ *
+ * 关键：节点 id 形如 `源ID:指纹`，而指纹包含端口和凭据。上游只要换个端口，
+ * 指纹就会变，旧行被标记失效、12 小时后删掉，连带把分组成员引用一起清空
+ * —— 表现就是「某个分组突然变成 0 成员」。
+ *
+ * 所以这里对「同名 + 同服务器」的节点做认领：参数变了就更新原来那一行，
+ * id 保持不变，分组引用和改名覆盖都不会断。
+ */
 export async function upsertSourceNodes(
   db: D1Database,
   sourceId: string,
   nodes: { fingerprint: string; name: string; type: string; paramsJson: string }[],
-): Promise<void> {
+): Promise<{ inserted: number; updated: number; reused: number }> {
   const ts = now();
-  const stmts = nodes.map((n) =>
-    db
-      .prepare(
-        `INSERT INTO source_nodes (id, source_id, fingerprint, name_raw, type, params_json, first_seen_at, last_seen_at, missing_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
-         ON CONFLICT(source_id, fingerprint) DO UPDATE SET
-           name_raw = excluded.name_raw, type = excluded.type, params_json = excluded.params_json,
-           last_seen_at = excluded.last_seen_at, missing_at = NULL`,
-      )
-      .bind(`${sourceId}:${n.fingerprint}`, sourceId, n.fingerprint, n.name, n.type, n.paramsJson, ts, ts),
-  );
+  const existing = await db
+    .prepare("SELECT id, fingerprint, name_raw, params_json FROM source_nodes WHERE source_id = ?")
+    .bind(sourceId)
+    .all<{ id: string; fingerprint: string; name_raw: string; params_json: string }>();
+
+  const serverOf = (paramsJson: string): string => {
+    try {
+      return String((JSON.parse(paramsJson) as Record<string, unknown>).server ?? "").trim();
+    } catch {
+      return "";
+    }
+  };
+
+  const byFingerprint = new Map(existing.results.map((row) => [row.fingerprint, row]));
+  // 「同名 + 同服务器」视为同一节点：这类候选用来在端口/凭据变化时复用旧 id。
+  const byNameServer = new Map<string, typeof existing.results>();
+  for (const row of existing.results) {
+    const key = `${row.name_raw}|${serverOf(row.params_json)}`;
+    const bucket = byNameServer.get(key) ?? [];
+    bucket.push(row);
+    byNameServer.set(key, bucket);
+  }
+
+  const claimed = new Set<string>();
+  const stmts: D1PreparedStatement[] = [];
+  let inserted = 0;
+  let updated = 0;
+  let reused = 0;
+
+  for (const n of nodes) {
+    const direct = byFingerprint.get(n.fingerprint);
+    if (direct) {
+      claimed.add(direct.id);
+      updated += 1;
+      stmts.push(
+        db
+          .prepare(
+            `UPDATE source_nodes SET name_raw = ?, type = ?, params_json = ?, last_seen_at = ?, missing_at = NULL
+             WHERE id = ?`,
+          )
+          .bind(n.name, n.type, n.paramsJson, ts, direct.id),
+      );
+      continue;
+    }
+
+    const sameName = (byNameServer.get(`${n.name}|${serverOf(n.paramsJson)}`) ?? []).find((row) => !claimed.has(row.id));
+    if (sameName) {
+      claimed.add(sameName.id);
+      reused += 1;
+      // 指纹在库里保证唯一（上面 byFingerprint 没命中，说明不会撞），可以安全改写。
+      stmts.push(
+        db
+          .prepare(
+            `UPDATE source_nodes SET fingerprint = ?, name_raw = ?, type = ?, params_json = ?, last_seen_at = ?, missing_at = NULL
+             WHERE id = ?`,
+          )
+          .bind(n.fingerprint, n.name, n.type, n.paramsJson, ts, sameName.id),
+      );
+      continue;
+    }
+
+    claimed.add(`${sourceId}:${n.fingerprint}`);
+    inserted += 1;
+    stmts.push(
+      db
+        .prepare(
+          `INSERT INTO source_nodes (id, source_id, fingerprint, name_raw, type, params_json, first_seen_at, last_seen_at, missing_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+        )
+        .bind(`${sourceId}:${n.fingerprint}`, sourceId, n.fingerprint, n.name, n.type, n.paramsJson, ts, ts),
+    );
+  }
+
   if (stmts.length) await db.batch(stmts);
   // 本次没出现：打缺失标记（保留首次缺失时间，用于判断多久后才真删）
   await db
     .prepare("UPDATE source_nodes SET missing_at = COALESCE(missing_at, ?) WHERE source_id = ? AND last_seen_at < ?")
     .bind(ts, sourceId, ts)
     .run();
+  return { inserted, updated, reused };
 }
 
 /**
