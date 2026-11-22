@@ -66,6 +66,16 @@ async function isPortalAuthed(req: Request, env: Env): Promise<boolean> {
 }
 
 
+/** 服务器地址只留 host：用户常把 https:// 前缀、路径或端口一起粘进来 */
+function cleanServer(value: unknown): string {
+  let text = String(value ?? "").trim();
+  text = text.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
+  text = text.split("/")[0]?.split("?")[0] ?? "";
+  const hostPort = text.match(/^([^:]+):\d+$/);
+  if (hostPort) text = hostPort[1];
+  return text.trim();
+}
+
 async function body<T>(req: Request): Promise<Partial<T>> {
   try {
     return ((await req.json()) as T) ?? {};
@@ -971,7 +981,7 @@ for (const n of nodes) if (!n.missing_at) byType[n.type] = (byType[n.type] ?? 0)
       const id = crypto.randomUUID();
       await insertManualNode(env.DB, {
         id, name: b.name, type: b.type,
-        paramsJson: JSON.stringify({ ...b.params, name: b.name, type: b.type }),
+        paramsJson: JSON.stringify({ ...b.params, server: cleanServer(b.params.server), name: b.name, type: b.type }),
       });
       return json({ ok: true, id });
     }
@@ -983,12 +993,13 @@ for (const n of nodes) if (!n.missing_at) byType[n.type] = (byType[n.type] ?? 0)
       if (!cur) return bad(404, "节点不存在");
       if (method === "PATCH") {
         const b = await body<{ name: string; type: string; params: Record<string, unknown>; enabled: number; sort: number }>(req);
-        const merged = {
+        const merged: Record<string, unknown> = {
           ...(JSON.parse(cur.params_json) as Record<string, unknown>),
           ...(b.params ?? {}),
           ...(b.name ? { name: b.name } : {}),
           ...(b.type ? { type: b.type } : {}),
         };
+        merged.server = cleanServer(merged.server);
         await updateManualNode(env.DB, id, {
           name: b.name ?? undefined,
           type: b.type ?? undefined,
