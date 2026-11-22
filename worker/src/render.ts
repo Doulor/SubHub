@@ -144,6 +144,13 @@ export function renderSingbox(nodes: ProxyNode[], groups: GroupSpec[], finalGrou
       case "hysteria2": ob = { type: "hysteria2", ...base, password: s("password") }; break;
       case "tuic": ob = { type: "tuic", ...base, uuid: s("uuid"), password: s("password") }; break;
       case "ss": ob = { type: "shadowsocks", ...base, method: s("cipher"), password: s("password") }; break;
+      // HTTP/HTTPS 代理：tls 由 base 里的 p.tls 决定（HTTPS 代理要 tls: true）
+      case "http": ob = {
+        type: "http",
+        ...base,
+        ...(s("username") ? { username: s("username") } : {}),
+        ...(s("password") ? { password: s("password") } : {}),
+      }; break;
       default: ob = null;
     }
     if (!ob) continue;

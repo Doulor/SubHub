@@ -13,8 +13,8 @@ import { InlineError } from "../../components/ui/Feedback";
 
 const PAGE_SIZE = 14;
 type EditorState = { node: NodeItem; name: string; sortWeight: number; paramsPatch: string; enabled: boolean };
-type ManualState = { id?: string; name: string; type: string; server: string; port: number; password: string; uuid: string; sni: string };
-const EMPTY_MANUAL: ManualState = { name: "", type: "hysteria2", server: "", port: 443, password: "", uuid: "", sni: "" };
+type ManualState = { id?: string; name: string; type: string; server: string; port: number; password: string; uuid: string; sni: string; username: string };
+const EMPTY_MANUAL: ManualState = { name: "", type: "hysteria2", server: "", port: 443, password: "", uuid: "", sni: "", username: "" };
 
 export default function NodesPage() {
   const { refreshKey, notify } = useApp();
@@ -92,9 +92,17 @@ export default function NodesPage() {
     if (!manual) return;
     setBusy(true);
     const params: Record<string, unknown> = { server: manual.server, port: manual.port };
-    if (manual.type === "vless" || manual.type === "vmess") params.uuid = manual.uuid;
-    else params.password = manual.password;
-    if (manual.sni) params.servername = manual.sni;
+    if (manual.type === "http") {
+      // HTTPS 代理：mihomo 用 type: http + tls: true，字段名是 sni 而不是 servername
+      params.tls = true;
+      if (manual.username) params.username = manual.username;
+      if (manual.password) params.password = manual.password;
+      if (manual.sni) params.sni = manual.sni;
+    } else {
+      if (manual.type === "vless" || manual.type === "vmess") params.uuid = manual.uuid;
+      else params.password = manual.password;
+      if (manual.sni) params.servername = manual.sni;
+    }
     if (manual.type === "vless") { params.network = "ws"; params.tls = true; params["ws-opts"] = { path: "/doulorws", headers: { Host: manual.sni || manual.server } }; }
     try {
       const input: ManualNodeInput = { name: manual.name, type: manual.type, params };
@@ -165,11 +173,15 @@ export default function NodesPage() {
       <Dialog open={manual !== null} onClose={() => setManual(null)} title="添加一条自己的线路" description="保存后立即进入节点库，可加入任意策略组。">
         {manual ? <div className="grid gap-4 sm:grid-cols-2">
           <FormField label="节点名称"><input className="field" value={manual.name} onChange={(event) => setManual({ ...manual, name: event.target.value })} /></FormField>
-          <FormField label="协议"><select className="field" value={manual.type} onChange={(event) => setManual({ ...manual, type: event.target.value })}><option>hysteria2</option><option>vless</option><option>trojan</option><option>ss</option></select></FormField>
+          <FormField label="协议"><select className="field" value={manual.type} onChange={(event) => setManual({ ...manual, type: event.target.value })}><option>hysteria2</option><option>vless</option><option>trojan</option><option>ss</option><option value="http">http（HTTPS 代理）</option></select></FormField>
           <FormField label="服务器"><input className="field mono" value={manual.server} onChange={(event) => setManual({ ...manual, server: event.target.value })} placeholder="example.com" /></FormField>
           <FormField label="端口"><input className="field mono" type="number" value={manual.port} onChange={(event) => setManual({ ...manual, port: Number(event.target.value) })} /></FormField>
-          {manual.type === "vless" || manual.type === "vmess" ? <FormField label="UUID"><input className="field mono" value={manual.uuid} onChange={(event) => setManual({ ...manual, uuid: event.target.value })} /></FormField> : <FormField label="密码"><input className="field mono" type="password" value={manual.password} onChange={(event) => setManual({ ...manual, password: event.target.value })} /></FormField>}
-          <FormField label="SNI / Host"><input className="field mono" value={manual.sni} onChange={(event) => setManual({ ...manual, sni: event.target.value })} /></FormField>
+          {manual.type === "http" ? <>
+            <FormField label="用户名（可选）"><input className="field mono" value={manual.username} onChange={(event) => setManual({ ...manual, username: event.target.value })} /></FormField>
+            <FormField label="密码（可选）"><input className="field mono" type="password" value={manual.password} onChange={(event) => setManual({ ...manual, password: event.target.value })} /></FormField>
+            <FormField label="TLS SNI（可选）" hint="一般留空；代理证书不匹配时再填"><input className="field mono" value={manual.sni} onChange={(event) => setManual({ ...manual, sni: event.target.value })} /></FormField>
+          </> : manual.type === "vless" || manual.type === "vmess" ? <FormField label="UUID"><input className="field mono" value={manual.uuid} onChange={(event) => setManual({ ...manual, uuid: event.target.value })} /></FormField> : <FormField label="密码"><input className="field mono" type="password" value={manual.password} onChange={(event) => setManual({ ...manual, password: event.target.value })} /></FormField>}
+          {manual.type === "http" ? null : <FormField label="SNI / Host"><input className="field mono" value={manual.sni} onChange={(event) => setManual({ ...manual, sni: event.target.value })} /></FormField>}
           <div className="flex justify-end gap-2 sm:col-span-2"><Button onClick={() => setManual(null)}>取消</Button><Button variant="primary" loading={busy} disabled={!manual.name || !manual.server || !manual.port} onClick={() => void saveManual()}>添加节点</Button></div>
         </div> : null}
       </Dialog>
