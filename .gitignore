@@ -13,6 +13,10 @@ web/tests/*.js
 web/tests/*.py
 .playwright-cli/
 
+# 截图原片（含真实人名 / 节点 IP / 邮箱，不入库）
+# 公开用的脱敏版在 docs/images/*.jpg，由 docs/images/redact.py 生成
+docs/images/raw/
+
 # wrangler 的临时构建产物
 worker/.build/
 worker/.deploy/
