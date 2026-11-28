@@ -3,7 +3,6 @@
 自建节点订阅聚合面板。跑在 Cloudflare Worker 上（单一 Worker：管理 API + 订阅输出 + 静态前端 + 定时任务），数据放 D1，节点在 kr 上由一组旁路脚本采集与同步。
 
 - 线上：`https://sub.doulor.cn`
-- 账号：Cloudflare `83fdea7d910cbc683e6d53fa6baf45ab` / D1 `subhub`(`96882f49-8b47-40bd-875c-39f3483196fa`)
 
 ## 它解决什么
 
@@ -119,7 +118,7 @@ npm run build          # 产物到 web/dist，由 Worker 的 Assets 托管
 # 2) 后端（在 worker 目录执行，wrangler 装在该目录）
 cd ..\worker
 $env:CLOUDFLARE_API_TOKEN = (Get-Content ..\.secrets\cloudflare.token -Raw).Trim()
-$env:CLOUDFLARE_ACCOUNT_ID = '83fdea7d910cbc683e6d53fa6baf45ab'
+$env:CLOUDFLARE_ACCOUNT_ID = '<你的 Cloudflare 账号 ID>'
 npx wrangler deploy --outdir .build
 ```
 
