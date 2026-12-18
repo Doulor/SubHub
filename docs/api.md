@@ -182,7 +182,7 @@
 { "members": [ { "kind": "source", "id": "<订阅源 id>" }, { "kind": "manual", "id": "uuid" }, { "kind": "source_node", "id": "uuid" } ] }
 ```
 > **数组顺序即成员顺序**，会整体覆盖。`kind` 可为 `source_node` / `manual` / `group` / `source`，重复引用会被去重，未知 kind 会被丢弃。
-> `kind: "source"` 是**附属来源**：渲染订阅时该源全部在场节点（未消失、未禁用）动态并入分组并与静态成员去重，上游换机的新节点自动进组；`memberCount` 按展开后的有效成员数计。
+> `kind: "source"` 是**附属来源**：渲染订阅时该源全部在场节点（未消失、未禁用）动态并入分组并与静态成员去重，上游换机的新节点自动进组；`memberCount` 按展开后的有效成员数计。面板里附属来源在分组设置弹窗中勾选，与静态成员编排分开保存、互不覆盖。
 
 ### GET /api/groups/:id/members
 `{ ok: true, members: [{ kind, id, sort }] }`

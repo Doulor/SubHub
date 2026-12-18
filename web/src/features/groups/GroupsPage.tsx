@@ -30,6 +30,7 @@ export default function GroupsPage() {
   const [name, setName] = useState("");
   const [type, setType] = useState<GroupItem["type"]>("select");
   const [interval, setInterval] = useState(300);
+  const [attachedSourceIds, setAttachedSourceIds] = useState<string[]>([]);
   const [deleting, setDeleting] = useState<GroupItem | null>(null);
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -41,7 +42,8 @@ export default function GroupsPage() {
 
   useEffect(() => {
     if (!selected) return;
-    setMembers(selected.members);
+    // 附属来源在分组设置弹窗里管，编排列表只放静态成员，保存时再把来源引用拼回去。
+    setMembers(selected.members.filter((member) => member.kind !== "source"));
     setDirty(false);
     // 只在用户切换分组时初始化，后台刷新不能覆盖未保存的编排。
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -51,13 +53,11 @@ export default function GroupsPage() {
     const selectedKeys = new Set(members.map((member) => `${member.kind}:${member.id}`));
     const needle = search.toLowerCase();
     const candidates: GroupMember[] = [
-      // 附属来源：挂上后该源全部在场节点动态并入，上游换机新节点自动进组。
-      ...sources.filter((source) => source.enabled).map((source) => ({ kind: "source" as const, id: source.id, name: source.name })),
       ...nodes.filter((node) => !node.missing && node.enabled).map((node) => ({ kind: node.kind, id: node.id, name: node.name })),
       ...groups.filter((group) => group.id !== selected?.id && group.enabled).map((group) => ({ kind: "group" as const, id: group.id, name: group.name })),
     ];
     return candidates.filter((item) => !selectedKeys.has(`${item.kind}:${item.id}`) && (!needle || item.name.toLowerCase().includes(needle)));
-  }, [nodes, groups, sources, members, search, selected?.id]);
+  }, [nodes, groups, members, search, selected?.id]);
 
   const updateMembers = (next: GroupMember[]) => { setMembers(next); setDirty(true); };
   const addMember = (member: GroupMember) => updateMembers([...members, member]);
@@ -102,7 +102,11 @@ export default function GroupsPage() {
     if (!selected) return;
     setBusy(true);
     try {
-      const refs: MemberRef[] = members.map(({ kind, id }) => ({ kind, id }));
+      // 编排只管静态成员，附属来源引用原样拼回去，不能被这次保存清掉。
+      const attached: MemberRef[] = selected.members
+        .filter((member) => member.kind === "source")
+        .map(({ kind, id }) => ({ kind, id }));
+      const refs: MemberRef[] = [...members.map(({ kind, id }) => ({ kind, id })), ...attached];
       await api.setMembers(selected.id, refs);
       notify("success", "编排已保存", `${selected.name} · ${members.length} 个成员`);
       setDirty(false);
@@ -111,13 +115,40 @@ export default function GroupsPage() {
     finally { setBusy(false); }
   };
 
+  const openEditor = (group: GroupItem | null) => {
+    if (!group) {
+      setEditor("new"); setName(""); setType("select"); setInterval(300); setAttachedSourceIds([]);
+      return;
+    }
+    setEditor(group); setName(group.name); setType(group.type);
+    setInterval(Number(group.params.interval ?? 300));
+    setAttachedSourceIds(group.members.filter((member) => member.kind === "source").map((member) => member.id));
+  };
+
+  const toggleAttachedSource = (sourceId: string) =>
+    setAttachedSourceIds((current) =>
+      current.includes(sourceId) ? current.filter((id) => id !== sourceId) : [...current, sourceId],
+    );
+
   const saveGroup = async () => {
     if (!name) return;
     setBusy(true);
     try {
       const value = { name, type, params: type === "select" ? {} : { interval, url: "http://www.gstatic.com/generate_204" } };
-      if (editor === "new") await api.createGroup(value);
-      else if (editor) await api.updateGroup(editor.id, value);
+      const attached: MemberRef[] = attachedSourceIds.map((id) => ({ kind: "source" as const, id }));
+      if (editor === "new") {
+        const created = await api.createGroup(value);
+        if (attached.length) await api.setMembers(created.id, attached);
+      } else if (editor) {
+        await api.updateGroup(editor.id, value);
+        // 弹窗只管附属来源，静态成员原样保留；编排有未保存改动时以本地编排为准。
+        const base: MemberRef[] = (editor.id === selected?.id && dirty
+          ? members
+          : editor.members.filter((member) => member.kind !== "source")
+        ).map(({ kind, id }) => ({ kind, id }));
+        await api.setMembers(editor.id, [...base, ...attached]);
+        if (editor.id === selected?.id) setDirty(false);
+      }
       notify("success", editor === "new" ? "新分组已创建" : "分组设置已保存", name);
       setEditor(null);
       await reload(true);
@@ -131,7 +162,7 @@ export default function GroupsPage() {
       {error ? <InlineError message={error} retry={() => void reload()} /> : null}
       <div className="flex items-center justify-between gap-3">
         <div className="text-[11px] text-muted"><strong className="mono mr-1 text-sm text-ink">{groups.length}</strong>个策略组 · 第一个启用组是默认出口</div>
-        <Button variant="primary" icon={Plus} onClick={() => { setEditor("new"); setName(""); setType("select"); }}>新建分组</Button>
+        <Button variant="primary" icon={Plus} onClick={() => openEditor(null)}>新建分组</Button>
       </div>
       {groups.length ? <div className="grid items-start gap-4 xl:grid-cols-[280px_minmax(0,1fr)]">
         <Panel title="路线手册" description="顺序决定默认出口，点选一个组开始编排">
@@ -182,7 +213,7 @@ export default function GroupsPage() {
         {selected ? <Panel
           title={<span className="flex items-center gap-2">{selected.name}{dirty ? <Badge tone="warning">未保存</Badge> : null}</span>}
           description={`${TYPE_INFO[selected.type]?.label ?? selected.type} · ${TYPE_INFO[selected.type]?.desc ?? ""}`}
-          action={<div className="flex gap-1"><IconButton label="编辑分组" icon={Edit3} onClick={() => { setEditor(selected); setName(selected.name); setType(selected.type); setInterval(Number(selected.params.interval ?? 300)); }} /><IconButton label="删除分组" icon={Trash2} className="hover:text-[#b84d4d]" onClick={() => setDeleting(selected)} /></div>}
+          action={<div className="flex gap-1"><IconButton label="编辑分组" icon={Edit3} onClick={() => openEditor(selected)} /><IconButton label="删除分组" icon={Trash2} className="hover:text-[#b84d4d]" onClick={() => setDeleting(selected)} /></div>}
         >
           <div className="grid min-h-[520px] lg:grid-cols-2 lg:divide-x lg:divide-[#eeeeee]">
             <section className="flex min-w-0 flex-col p-4">
@@ -191,7 +222,7 @@ export default function GroupsPage() {
                 {members.map((member, index) => <div key={`${member.kind}:${member.id}`} className="group flex items-center gap-2 rounded-lg border border-[#e9e9e9] bg-[#ffffff] px-2.5 py-2">
                   <span className="mono w-5 text-center text-[9px] text-[#b2aca0]">{String(index + 1).padStart(2, "0")}</span>
                   <span className={`flex size-6 shrink-0 items-center justify-center rounded-md ${member.kind === "group" ? "bg-[#eee8f2] text-[#897492]" : "bg-[#edf2ed] text-[#738d79]"}`}>{member.kind === "group" ? <GitBranch size={12} /> : <Check size={12} />}</span>
-                  <div className="min-w-0 flex-1"><div className="truncate text-[11px]">{member.name}</div><div className="mt-0.5 text-[8px] uppercase tracking-wide text-muted">{member.kind === "group" ? "嵌套策略组" : member.kind === "source" ? "附属来源 · 全部在场节点自动并入" : member.kind === "manual" ? "手动节点" : "订阅节点"}</div></div>
+                  <div className="min-w-0 flex-1"><div className="truncate text-[11px]">{member.name}</div><div className="mt-0.5 text-[8px] uppercase tracking-wide text-muted">{member.kind === "group" ? "嵌套策略组" : member.kind === "manual" ? "手动节点" : "订阅节点"}</div></div>
                   <div className="flex opacity-100 transition sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"><IconButton label="上移" icon={ArrowUp} className="size-6" disabled={index === 0} onClick={() => move(index, -1)} /><IconButton label="下移" icon={ArrowDown} className="size-6" disabled={index === members.length - 1} onClick={() => move(index, 1)} /><IconButton label="移除成员" icon={X} className="size-6" onClick={() => removeMember(index)} /></div>
                 </div>)}
                 {!members.length ? <div className="rounded-xl border border-dashed border-[#dddddd] px-4 py-12 text-center text-[11px] text-muted">还没有成员，从右边挑几条线路吧。</div> : null}
@@ -199,23 +230,36 @@ export default function GroupsPage() {
               <Button variant="primary" icon={Save} loading={busy} disabled={!dirty} className="mt-4 w-full" onClick={() => void saveMembers()}>保存这个编排</Button>
             </section>
             <section className="flex min-w-0 flex-col border-t border-[#eeeeee] p-4 lg:border-t-0">
-              <div className="mb-3"><h3 className="text-[11px] font-medium">可以加进来</h3><p className="mt-1 text-[9px] text-muted">附属来源、节点和其他分组都可以作为成员；附属来源的在场节点会自动并入</p></div>
-              <div className="relative mb-3"><Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input className="field pl-8" placeholder="搜索来源、节点或分组…" value={search} onChange={(event) => setSearch(event.target.value)} /></div>
+              <div className="mb-3"><h3 className="text-[11px] font-medium">可以加进来</h3><p className="mt-1 text-[9px] text-muted">节点和其他分组可以作为成员；整源自动并入去分组设置里挂附属来源</p></div>
+              <div className="relative mb-3"><Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input className="field pl-8" placeholder="搜索节点或分组…" value={search} onChange={(event) => setSearch(event.target.value)} /></div>
               <div className="scrollbar-thin max-h-[470px] flex-1 space-y-1 overflow-y-auto pr-1">
                 {available.map((member) => <button key={`${member.kind}:${member.id}`} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-[#f7f7f7]" onClick={() => addMember(member)}>
-                  <Plus size={12} className="shrink-0 text-[#a39b8d]" /><span className="min-w-0 flex-1 truncate text-[10px]">{member.name}</span><Badge tone={member.kind === "group" ? "info" : member.kind === "source" ? "warning" : "neutral"}>{member.kind === "group" ? "组" : member.kind === "source" ? "附属来源" : member.kind === "manual" ? "手动" : "节点"}</Badge>
+                  <Plus size={12} className="shrink-0 text-[#a39b8d]" /><span className="min-w-0 flex-1 truncate text-[10px]">{member.name}</span><Badge tone={member.kind === "group" ? "info" : "neutral"}>{member.kind === "group" ? "组" : member.kind === "manual" ? "手动" : "节点"}</Badge>
                 </button>)}
                 {!available.length ? <div className="py-10 text-center text-[11px] text-muted">没有可添加的项目了。</div> : null}
               </div>
             </section>
           </div>
         </Panel> : null}
-      </div> : <Panel><EmptyState icon={<Group size={21} />} title="还没有出行路线" description="创建一个策略组，把节点按你的偏好串起来。" action={<Button variant="primary" icon={Plus} onClick={() => setEditor("new")}>创建分组</Button>} /></Panel>}
+      </div> : <Panel><EmptyState icon={<Group size={21} />} title="还没有出行路线" description="创建一个策略组，把节点按你的偏好串起来。" action={<Button variant="primary" icon={Plus} onClick={() => openEditor(null)}>创建分组</Button>} /></Panel>}
 
       <Dialog open={editor !== null} onClose={() => setEditor(null)} title={editor === "new" ? "画一条新路线" : "分组设置"}>
         <div className="space-y-4"><FormField label="分组名称"><input className="field" value={name} onChange={(event) => setName(event.target.value)} placeholder="比如：日常自动选择" /></FormField>
           <FormField label="工作方式"><div className="grid grid-cols-2 gap-2">{Object.entries(TYPE_INFO).map(([key, info]) => <button key={key} className={`rounded-xl border p-3 text-left ${type === key ? "border-[#df9d82] bg-[#fff0e8]" : "border-[#e5e5e5] bg-[#ffffff]"}`} onClick={() => setType(key as GroupItem["type"])}><div className="text-[11px] font-medium">{info.label}</div><div className="mt-1 text-[9px] leading-4 text-muted">{info.desc}</div></button>)}</div></FormField>
           {type !== "select" ? <FormField label="测速间隔（秒）"><input className="field mono" type="number" min={30} value={interval} onChange={(event) => setInterval(Number(event.target.value))} /></FormField> : null}
+          <FormField label="附属来源">
+            <p className="-mt-1 mb-2 text-[9px] leading-4 text-muted">挂上后该源全部在场节点自动并入这个分组，上游整批换机时新节点自动进组，不用逐个加回。</p>
+            {sources.length ? <div className="space-y-1.5">{sources.map((source) => {
+              const attached = attachedSourceIds.includes(source.id);
+              const present = nodes.filter((node) => node.sourceId === source.id && !node.missing && node.enabled).length;
+              return <button key={source.id} type="button" aria-pressed={attached} className={`flex w-full items-center gap-2.5 rounded-xl border p-3 text-left transition ${attached ? "border-[#df9d82] bg-[#fff0e8]" : "border-[#e5e5e5] bg-[#ffffff] hover:bg-[#f7f7f7]"}`} onClick={() => toggleAttachedSource(source.id)}>
+                <span className={`flex size-5 shrink-0 items-center justify-center rounded-md border ${attached ? "border-[#df9d82] bg-[#e07856] text-white" : "border-[#d8d8d8] text-transparent"}`}><Check size={12} /></span>
+                <span className="min-w-0 flex-1 truncate text-[11px] font-medium">{source.name}</span>
+                {!source.enabled ? <Badge>已停用</Badge> : null}
+                <span className="mono shrink-0 text-[9px] text-muted">{present} 在场节点</span>
+              </button>;
+            })}</div> : <div className="rounded-xl border border-dashed border-[#dddddd] px-4 py-6 text-center text-[11px] text-muted">还没有订阅源，先去添加一个。</div>}
+          </FormField>
           <div className="flex justify-end gap-2"><Button onClick={() => setEditor(null)}>取消</Button><Button variant="primary" loading={busy} disabled={!name} onClick={() => void saveGroup()}>保存分组</Button></div>
         </div>
       </Dialog>
