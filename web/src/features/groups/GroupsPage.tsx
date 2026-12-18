@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Check, Edit3, GitBranch, Group, Plus, Save, Search, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Edit3, GitBranch, Group, Layers, Plus, Save, Search, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useApp } from "../../app/AppContext";
 import { api } from "../../lib/api";
@@ -20,7 +20,7 @@ const TYPE_INFO = {
 export default function GroupsPage() {
   const { refreshKey, notify } = useApp();
   const { data, loading, error, reload } = useRemote(
-    () => Promise.all([api.groups(), api.nodes()]),
+    () => Promise.all([api.groups(), api.nodes(), api.sources()]),
     [refreshKey],
   );
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -35,6 +35,7 @@ export default function GroupsPage() {
   const [dirty, setDirty] = useState(false);
   const groups = useMemo(() => data?.[0].groups ?? [], [data]);
   const nodes = useMemo(() => data?.[1].nodes ?? [], [data]);
+  const sources = useMemo(() => data?.[2].sources ?? [], [data]);
   const selected = groups.find((group) => group.id === selectedId) ?? groups[0] ?? null;
   const defaultGroup = [...groups].filter((group) => group.enabled).sort((a, b) => a.sort - b.sort)[0];
 
@@ -50,11 +51,13 @@ export default function GroupsPage() {
     const selectedKeys = new Set(members.map((member) => `${member.kind}:${member.id}`));
     const needle = search.toLowerCase();
     const candidates: GroupMember[] = [
+      // 附属来源：挂上后该源全部在场节点动态并入，上游换机新节点自动进组。
+      ...sources.filter((source) => source.enabled).map((source) => ({ kind: "source" as const, id: source.id, name: source.name })),
       ...nodes.filter((node) => !node.missing && node.enabled).map((node) => ({ kind: node.kind, id: node.id, name: node.name })),
       ...groups.filter((group) => group.id !== selected?.id && group.enabled).map((group) => ({ kind: "group" as const, id: group.id, name: group.name })),
     ];
     return candidates.filter((item) => !selectedKeys.has(`${item.kind}:${item.id}`) && (!needle || item.name.toLowerCase().includes(needle)));
-  }, [nodes, groups, members, search, selected?.id]);
+  }, [nodes, groups, sources, members, search, selected?.id]);
 
   const updateMembers = (next: GroupMember[]) => { setMembers(next); setDirty(true); };
   const addMember = (member: GroupMember) => updateMembers([...members, member]);
@@ -188,7 +191,7 @@ export default function GroupsPage() {
                 {members.map((member, index) => <div key={`${member.kind}:${member.id}`} className="group flex items-center gap-2 rounded-lg border border-[#e9e9e9] bg-[#ffffff] px-2.5 py-2">
                   <span className="mono w-5 text-center text-[9px] text-[#b2aca0]">{String(index + 1).padStart(2, "0")}</span>
                   <span className={`flex size-6 shrink-0 items-center justify-center rounded-md ${member.kind === "group" ? "bg-[#eee8f2] text-[#897492]" : "bg-[#edf2ed] text-[#738d79]"}`}>{member.kind === "group" ? <GitBranch size={12} /> : <Check size={12} />}</span>
-                  <div className="min-w-0 flex-1"><div className="truncate text-[11px]">{member.name}</div><div className="mt-0.5 text-[8px] uppercase tracking-wide text-muted">{member.kind === "group" ? "嵌套策略组" : member.kind === "manual" ? "手动节点" : "订阅节点"}</div></div>
+                  <div className="min-w-0 flex-1"><div className="truncate text-[11px]">{member.name}</div><div className="mt-0.5 text-[8px] uppercase tracking-wide text-muted">{member.kind === "group" ? "嵌套策略组" : member.kind === "source" ? "附属来源 · 全部在场节点自动并入" : member.kind === "manual" ? "手动节点" : "订阅节点"}</div></div>
                   <div className="flex opacity-100 transition sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"><IconButton label="上移" icon={ArrowUp} className="size-6" disabled={index === 0} onClick={() => move(index, -1)} /><IconButton label="下移" icon={ArrowDown} className="size-6" disabled={index === members.length - 1} onClick={() => move(index, 1)} /><IconButton label="移除成员" icon={X} className="size-6" onClick={() => removeMember(index)} /></div>
                 </div>)}
                 {!members.length ? <div className="rounded-xl border border-dashed border-[#dddddd] px-4 py-12 text-center text-[11px] text-muted">还没有成员，从右边挑几条线路吧。</div> : null}
@@ -196,11 +199,11 @@ export default function GroupsPage() {
               <Button variant="primary" icon={Save} loading={busy} disabled={!dirty} className="mt-4 w-full" onClick={() => void saveMembers()}>保存这个编排</Button>
             </section>
             <section className="flex min-w-0 flex-col border-t border-[#eeeeee] p-4 lg:border-t-0">
-              <div className="mb-3"><h3 className="text-[11px] font-medium">可以加进来</h3><p className="mt-1 text-[9px] text-muted">节点和其他分组都可以作为成员</p></div>
-              <div className="relative mb-3"><Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input className="field pl-8" placeholder="搜索节点或分组…" value={search} onChange={(event) => setSearch(event.target.value)} /></div>
+              <div className="mb-3"><h3 className="text-[11px] font-medium">可以加进来</h3><p className="mt-1 text-[9px] text-muted">附属来源、节点和其他分组都可以作为成员；附属来源的在场节点会自动并入</p></div>
+              <div className="relative mb-3"><Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input className="field pl-8" placeholder="搜索来源、节点或分组…" value={search} onChange={(event) => setSearch(event.target.value)} /></div>
               <div className="scrollbar-thin max-h-[470px] flex-1 space-y-1 overflow-y-auto pr-1">
                 {available.map((member) => <button key={`${member.kind}:${member.id}`} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-[#f7f7f7]" onClick={() => addMember(member)}>
-                  <Plus size={12} className="shrink-0 text-[#a39b8d]" /><span className="min-w-0 flex-1 truncate text-[10px]">{member.name}</span><Badge tone={member.kind === "group" ? "info" : "neutral"}>{member.kind === "group" ? "组" : member.kind === "manual" ? "手动" : "节点"}</Badge>
+                  <Plus size={12} className="shrink-0 text-[#a39b8d]" /><span className="min-w-0 flex-1 truncate text-[10px]">{member.name}</span><Badge tone={member.kind === "group" ? "info" : member.kind === "source" ? "warning" : "neutral"}>{member.kind === "group" ? "组" : member.kind === "source" ? "附属来源" : member.kind === "manual" ? "手动" : "节点"}</Badge>
                 </button>)}
                 {!available.length ? <div className="py-10 text-center text-[11px] text-muted">没有可添加的项目了。</div> : null}
               </div>

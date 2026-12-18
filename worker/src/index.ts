@@ -357,14 +357,28 @@ async function buildGroups(env: Env, nodes: BuiltNode[], groupId: string | null)
   for (const g of all) {
     const rows = await listGroupMembers(env.DB, g.id);
     const members: string[] = [];
+    const seen = new Set<string>();
+    const push = (name: string) => {
+      if (seen.has(name)) return;
+      seen.add(name);
+      members.push(name);
+    };
     for (const r of rows) {
       if (r.ref_kind === "group") {
         const child = byId.get(r.ref_id);
-        if (child && child.id !== g.id) members.push(child.name);
+        if (child && child.id !== g.id) push(child.name);
+        continue;
+      }
+      // 附属来源：该源全部在场节点动态并入。上游整批换机时新节点自动进组，
+      // 不再依赖逐个勾选的静态引用（buildNodes 已排除 missing / 禁用节点）。
+      if (r.ref_kind === "source") {
+        for (const n of nodes) {
+          if (n.kind === "source_node" && n.sourceId === r.ref_id && !n.missing && n.enabled) push(n.name);
+        }
         continue;
       }
       const found = nodes.find((n) => n.kind === r.ref_kind && n.id === r.ref_id);
-      if (found) members.push(found.name);
+      if (found) push(found.name);
     }
     specs.push({
       name: g.name,
@@ -674,19 +688,32 @@ async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Pro
           if (!g.enabled) continue;
           const rows = await listGroupMembers(env.DB, g.id);
           const items: { kind: string; name: string; type?: string }[] = [];
+          const seenNames = new Set<string>();
+          const pushItem = (item: { kind: string; name: string; type?: string }) => {
+            if (seenNames.has(item.name)) return;
+            seenNames.add(item.name);
+            items.push(item);
+          };
           for (const r of rows) {
-            if (r.ref_kind === "group") {
+            if (r.ref_kind === "source") {
+              // 附属来源：展开为该源全部在场节点，与订阅渲染口径一致。
+              for (const node of built) {
+                if (node.kind === "source_node" && node.sourceId === r.ref_id && !node.missing && node.enabled) {
+                  pushItem({ kind: "node", name: node.name, type: node.type });
+                }
+              }
+            } else if (r.ref_kind === "group") {
               const child = groups.find((x) => x.id === r.ref_id);
-              if (child) items.push({ kind: "group", name: child.name });
+              if (child) pushItem({ kind: "group", name: child.name });
             } else if (r.ref_kind === "source_node") {
               const node = built.find((n) => n.kind === "source_node" && n.id === r.ref_id);
               if (!node || node.missing) continue;
               // 显示节点「名字」；真正的连接地址/端口/凭据不在此接口返回。
               // 名字里即使带域名（优选节点常见），也只是标签，不是连接信息。
-              items.push({ kind: "node", name: node.name, type: node.type });
+              pushItem({ kind: "node", name: node.name, type: node.type });
             } else {
               const node = built.find((n) => n.kind === "manual" && n.id === r.ref_id);
-              if (node) items.push({ kind: "node", name: node.name, type: node.type });
+              if (node) pushItem({ kind: "node", name: node.name, type: node.type });
             }
           }
           out.push({ name: g.name, type: g.type, count: items.filter((i) => i.kind === "node").length, items });
@@ -1041,17 +1068,36 @@ for (const n of nodes) if (!n.missing_at) byType[n.type] = (byType[n.type] ?? 0)
     /* 分组 */
     if (path === "/api/groups") {
       if (method === "GET") {
-        const [groups, nodes] = await Promise.all([listGroups(env.DB), buildNodes(env)]);
+        const [groups, nodes, sources] = await Promise.all([listGroups(env.DB), buildNodes(env), listSources(env.DB)]);
         const byRef = new Map(nodes.map((n) => [`${n.kind}:${n.id}`, n.name]));
         for (const gg of groups) byRef.set(`group:${gg.id}`, gg.name);
+        for (const s of sources) byRef.set(`source:${s.id}`, s.name);
         const out = [];
         for (const g of groups) {
           const rows = await listGroupMembers(env.DB, g.id);
+          // 有效成员数：静态引用按 1 计，附属来源按其在场节点数计，与静态勾选去重。
+          const counted = new Set<string>();
+          let memberCount = 0;
+          for (const r of rows) {
+            if (r.ref_kind === "source") {
+              for (const n of nodes) {
+                if (n.kind === "source_node" && n.sourceId === r.ref_id && !n.missing && n.enabled && !counted.has(n.id)) {
+                  counted.add(n.id);
+                  memberCount += 1;
+                }
+              }
+            } else if (r.ref_kind === "source_node" && counted.has(r.ref_id)) {
+              // 已被附属来源展开覆盖，不重复计数
+            } else {
+              if (r.ref_kind === "source_node") counted.add(r.ref_id);
+              memberCount += 1;
+            }
+          }
           out.push({
             id: g.id, name: g.name, type: g.type,
             params: g.params_json ? JSON.parse(g.params_json) : {},
             enabled: Boolean(g.enabled), sort: g.sort,
-            memberCount: rows.length,
+            memberCount,
             members: rows.map((r) => ({ kind: r.ref_kind, id: r.ref_id, name: byRef.get(`${r.ref_kind}:${r.ref_id}`) ?? "(已失效)" })),
           });
         }
@@ -1095,7 +1141,12 @@ for (const n of nodes) if (!n.missing_at) byType[n.type] = (byType[n.type] ?? 0)
       }
       if (method === "POST") {
         const b = await body<{ members: { kind: string; id: string }[] }>(req);
-        await setGroupMembers(env.DB, membersMatch[1], (b.members ?? []).map((m) => ({ refKind: m.kind, refId: m.id })));
+        const allowed = new Set(["source_node", "manual", "group", "source"]);
+        const seen = new Set<string>();
+        const members = (b.members ?? [])
+          .filter((m) => allowed.has(m.kind) && m.id && !seen.has(`${m.kind}:${m.id}`) && seen.add(`${m.kind}:${m.id}`))
+          .map((m) => ({ refKind: m.kind, refId: m.id }));
+        await setGroupMembers(env.DB, membersMatch[1], members);
         return json({ ok: true });
       }
     }

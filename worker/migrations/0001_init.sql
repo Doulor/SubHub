@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS groups (
 
 CREATE TABLE IF NOT EXISTS group_members (
   group_id      TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
-  ref_kind      TEXT NOT NULL,              -- member | source_node | manual
+  ref_kind      TEXT NOT NULL,              -- group | source_node | manual | source（附属来源，动态并入该源在场节点）
   ref_id        TEXT NOT NULL,
   sort          INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (group_id, ref_kind, ref_id)

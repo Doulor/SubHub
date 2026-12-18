@@ -1,6 +1,6 @@
 export type Format = "clash" | "base64" | "singbox";
 export type NodeKind = "source_node" | "manual";
-export type MemberKind = NodeKind | "group";
+export type MemberKind = NodeKind | "group" | "source";
 
 export interface Source {
   id: string;

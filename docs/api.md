@@ -158,7 +158,7 @@
     "params": { "interval": 300, "tolerance": 50, "url": "http://www.gstatic.com/generate_204" },
     "enabled": true, "sort": 0,
     "memberCount": 19,
-    "members": [{ "kind": "manual|source_node", "id": "uuid", "name": "节点名" }]
+    "members": [{ "kind": "manual|source_node|group|source", "id": "uuid", "name": "节点名/组名/源名" }]
   }]
 }
 ```
@@ -179,9 +179,10 @@
 
 ### POST /api/groups/:id/members
 ```json
-{ "members": [ { "kind": "manual", "id": "uuid" }, { "kind": "source_node", "id": "uuid" } ] }
+{ "members": [ { "kind": "source", "id": "<订阅源 id>" }, { "kind": "manual", "id": "uuid" }, { "kind": "source_node", "id": "uuid" } ] }
 ```
-> **数组顺序即成员顺序**，会整体覆盖。
+> **数组顺序即成员顺序**，会整体覆盖。`kind` 可为 `source_node` / `manual` / `group` / `source`，重复引用会被去重，未知 kind 会被丢弃。
+> `kind: "source"` 是**附属来源**：渲染订阅时该源全部在场节点（未消失、未禁用）动态并入分组并与静态成员去重，上游换机的新节点自动进组；`memberCount` 按展开后的有效成员数计。
 
 ### GET /api/groups/:id/members
 `{ ok: true, members: [{ kind, id, sort }] }`
@@ -312,7 +313,7 @@ POST /api/groups/<父组 id>/members
 - Clash：父组 `proxies` 里出现子组名，mihomo 原生支持嵌套
 - sing-box：父 outbound 的 `outbounds` 里出现子组 tag
 - 指回自己的成员会被忽略（防环）
-- `GET /api/groups` 的 `members[].kind` 可能是 `group`，`name` 会自动解析成组名
+- `GET /api/groups` 的 `members[].kind` 可能是 `group` 或 `source`（附属来源），`name` 会自动解析成组名/源名
 
 典型用法：`🛟 兜底(fallback)` = [`⚡ 自动(url-test)`, `🏠 家宽固定节点`]
 ---

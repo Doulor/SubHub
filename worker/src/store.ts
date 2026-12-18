@@ -139,6 +139,8 @@ export async function markSourceFetched(
 }
 
 export async function deleteSource(db: D1Database, id: string): Promise<void> {
+  // 附属来源引用一并清掉，避免分组里留下指向已删源的失效成员。
+  await db.prepare("DELETE FROM group_members WHERE ref_kind = 'source' AND ref_id = ?").bind(id).run();
   await db.prepare("DELETE FROM source_nodes WHERE source_id = ?").bind(id).run();
   await db.prepare("DELETE FROM sources WHERE id = ?").bind(id).run();
 }
