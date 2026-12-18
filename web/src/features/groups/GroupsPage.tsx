@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Check, Edit3, GitBranch, Group, Layers, Plus, Save, Search, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Edit3, GitBranch, Group, Layers, Lock, Plus, Save, Search, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useApp } from "../../app/AppContext";
 import { api } from "../../lib/api";
@@ -49,6 +49,35 @@ export default function GroupsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected?.id]);
 
+  // 附属来源展开的节点直接进左侧成员列表，锁定展示：与渲染口径一致（在场、未禁用），
+  // 按名字去重；要去掉只能在分组设置弹窗里取消勾选整个源。
+  const attachedGroups = useMemo(() => {
+    const seenNames = new Set<string>();
+    return (selected?.members ?? [])
+      .filter((member) => member.kind === "source")
+      .map((member) => {
+        const source = sources.find((item) => item.id === member.id);
+        const items = nodes
+          .filter((node) => node.kind === "source_node" && node.sourceId === member.id && !node.missing && node.enabled)
+          .filter((node) => !seenNames.has(node.name) && seenNames.add(node.name));
+        return { id: member.id, name: source?.name ?? member.name, items };
+      });
+  }, [selected, sources, nodes]);
+  const attachedNames = useMemo(
+    () => new Set(attachedGroups.flatMap((group) => group.items.map((node) => node.name))),
+    [attachedGroups],
+  );
+  const attachedCount = attachedNames.size;
+  // 与附属来源重名的静态成员不重复显示，左侧只留锁定那条；静态引用本身不删，
+  // 取消挂源后它会重新出现。保留原始下标，增删排序仍作用在完整编排上。
+  const visibleMembers = useMemo(
+    () => members
+      .map((member, index) => ({ member, index }))
+      .filter(({ member }) => member.kind === "group" || !attachedNames.has(member.name)),
+    [members, attachedNames],
+  );
+  const displayCount = attachedCount + visibleMembers.length;
+
   const available = useMemo(() => {
     const selectedKeys = new Set(members.map((member) => `${member.kind}:${member.id}`));
     const needle = search.toLowerCase();
@@ -56,17 +85,20 @@ export default function GroupsPage() {
       ...nodes.filter((node) => !node.missing && node.enabled).map((node) => ({ kind: node.kind, id: node.id, name: node.name })),
       ...groups.filter((group) => group.id !== selected?.id && group.enabled).map((group) => ({ kind: "group" as const, id: group.id, name: group.name })),
     ];
-    return candidates.filter((item) => !selectedKeys.has(`${item.kind}:${item.id}`) && (!needle || item.name.toLowerCase().includes(needle)));
-  }, [nodes, groups, members, search, selected?.id]);
+    // 已由附属来源包含的节点不再出现在右侧，避免重复添加。
+    return candidates.filter((item) => !selectedKeys.has(`${item.kind}:${item.id}`) && !attachedNames.has(item.name) && (!needle || item.name.toLowerCase().includes(needle)));
+  }, [nodes, groups, members, search, selected?.id, attachedNames]);
 
   const updateMembers = (next: GroupMember[]) => { setMembers(next); setDirty(true); };
   const addMember = (member: GroupMember) => updateMembers([...members, member]);
   const removeMember = (index: number) => updateMembers(members.filter((_, position) => position !== index));
-  const move = (index: number, direction: -1 | 1) => {
-    const nextIndex = index + direction;
-    if (nextIndex < 0 || nextIndex >= members.length) return;
+  // 按左侧可见顺序移动：与相邻可见成员交换原始位置，被附属来源遮住的重名静态成员不参与。
+  const move = (visiblePosition: number, direction: -1 | 1) => {
+    const target = visibleMembers[visiblePosition + direction];
+    const current = visibleMembers[visiblePosition];
+    if (!target || !current) return;
     const next = [...members];
-    [next[index], next[nextIndex]] = [next[nextIndex], next[index]];
+    [next[current.index], next[target.index]] = [next[target.index], next[current.index]];
     updateMembers(next);
   };
 
@@ -108,7 +140,7 @@ export default function GroupsPage() {
         .map(({ kind, id }) => ({ kind, id }));
       const refs: MemberRef[] = [...members.map(({ kind, id }) => ({ kind, id })), ...attached];
       await api.setMembers(selected.id, refs);
-      notify("success", "编排已保存", `${selected.name} · ${members.length} 个成员`);
+      notify("success", "编排已保存", `${selected.name} · ${displayCount} 个成员`);
       setDirty(false);
       await reload(true);
     } catch (reason) { notify("error", "保存失败", errorMessage(reason)); }
@@ -217,15 +249,28 @@ export default function GroupsPage() {
         >
           <div className="grid min-h-[520px] lg:grid-cols-2 lg:divide-x lg:divide-[#eeeeee]">
             <section className="flex min-w-0 flex-col p-4">
-              <div className="mb-3 flex items-center justify-between"><div><h3 className="text-[11px] font-medium">出行顺序</h3><p className="mt-1 text-[9px] text-muted">fallback 从上到下尝试；也可以嵌套另一个组</p></div><span className="mono text-[10px] text-muted">{members.length} 项</span></div>
+              <div className="mb-3 flex items-center justify-between"><div><h3 className="text-[11px] font-medium">出行顺序</h3><p className="mt-1 text-[9px] text-muted">fallback 从上到下尝试；也可以嵌套另一个组</p></div><span className="mono text-[10px] text-muted">{displayCount} 项{attachedCount ? ` · 附属 ${attachedCount}` : ""}</span></div>
               <div className="scrollbar-thin max-h-[450px] flex-1 space-y-1.5 overflow-y-auto pr-1">
-                {members.map((member, index) => <div key={`${member.kind}:${member.id}`} className="group flex items-center gap-2 rounded-lg border border-[#e9e9e9] bg-[#ffffff] px-2.5 py-2">
-                  <span className="mono w-5 text-center text-[9px] text-[#b2aca0]">{String(index + 1).padStart(2, "0")}</span>
+                {attachedGroups.map((attached) => <div key={`source:${attached.id}`} className="space-y-1.5">
+                  <div className="flex items-center gap-1.5 px-1 pt-1 text-[9px] text-[#b07a5f]">
+                    <Layers size={11} className="shrink-0" />
+                    <span className="min-w-0 flex-1 truncate font-medium">附属来源 · {attached.name}</span>
+                    <span className="mono shrink-0">{attached.items.length} 条自动加入</span>
+                  </div>
+                  {attached.items.map((node) => <div key={node.id} title="由附属来源自动加入，在分组设置里取消勾选" className="flex items-center gap-2 rounded-lg border border-[#f0d9cc] bg-[#fff7f2] px-2.5 py-2">
+                    <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-[#f7e3d7] text-[#c36a4d]"><Lock size={11} /></span>
+                    <div className="min-w-0 flex-1"><div className="truncate text-[11px]">{node.name}</div><div className="mt-0.5 text-[8px] uppercase tracking-wide text-[#c09a86]">附属来源 · {attached.name}</div></div>
+                    <Lock size={11} className="shrink-0 text-[#d8b49f]" aria-label="由附属来源自动加入，在分组设置里取消勾选" />
+                  </div>)}
+                  {!attached.items.length ? <div className="rounded-lg border border-dashed border-[#f0d9cc] px-3 py-2.5 text-[10px] text-muted">这个源现在没有在场节点，有了会自动出现在这里。</div> : null}
+                </div>)}
+                {visibleMembers.map(({ member, index }, position) => <div key={`${member.kind}:${member.id}`} className="group flex items-center gap-2 rounded-lg border border-[#e9e9e9] bg-[#ffffff] px-2.5 py-2">
+                  <span className="mono w-5 text-center text-[9px] text-[#b2aca0]">{String(position + 1).padStart(2, "0")}</span>
                   <span className={`flex size-6 shrink-0 items-center justify-center rounded-md ${member.kind === "group" ? "bg-[#eee8f2] text-[#897492]" : "bg-[#edf2ed] text-[#738d79]"}`}>{member.kind === "group" ? <GitBranch size={12} /> : <Check size={12} />}</span>
                   <div className="min-w-0 flex-1"><div className="truncate text-[11px]">{member.name}</div><div className="mt-0.5 text-[8px] uppercase tracking-wide text-muted">{member.kind === "group" ? "嵌套策略组" : member.kind === "manual" ? "手动节点" : "订阅节点"}</div></div>
-                  <div className="flex opacity-100 transition sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"><IconButton label="上移" icon={ArrowUp} className="size-6" disabled={index === 0} onClick={() => move(index, -1)} /><IconButton label="下移" icon={ArrowDown} className="size-6" disabled={index === members.length - 1} onClick={() => move(index, 1)} /><IconButton label="移除成员" icon={X} className="size-6" onClick={() => removeMember(index)} /></div>
+                  <div className="flex opacity-100 transition sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"><IconButton label="上移" icon={ArrowUp} className="size-6" disabled={position === 0} onClick={() => move(position, -1)} /><IconButton label="下移" icon={ArrowDown} className="size-6" disabled={position === visibleMembers.length - 1} onClick={() => move(position, 1)} /><IconButton label="移除成员" icon={X} className="size-6" onClick={() => removeMember(index)} /></div>
                 </div>)}
-                {!members.length ? <div className="rounded-xl border border-dashed border-[#dddddd] px-4 py-12 text-center text-[11px] text-muted">还没有成员，从右边挑几条线路吧。</div> : null}
+                {!displayCount ? <div className="rounded-xl border border-dashed border-[#dddddd] px-4 py-12 text-center text-[11px] text-muted">还没有成员，从右边挑几条线路吧。</div> : null}
               </div>
               <Button variant="primary" icon={Save} loading={busy} disabled={!dirty} className="mt-4 w-full" onClick={() => void saveMembers()}>保存这个编排</Button>
             </section>

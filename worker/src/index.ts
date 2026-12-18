@@ -1075,22 +1075,22 @@ for (const n of nodes) if (!n.missing_at) byType[n.type] = (byType[n.type] ?? 0)
         const out = [];
         for (const g of groups) {
           const rows = await listGroupMembers(env.DB, g.id);
-          // 有效成员数：静态引用按 1 计，附属来源按其在场节点数计，与静态勾选去重。
+          // 有效成员数与渲染/面板左侧列表同一口径：按名字去重，
+          // 附属来源按其在场节点展开计，与静态勾选重名只算一次。
           const counted = new Set<string>();
           let memberCount = 0;
+          const countName = (name: string) => {
+            if (counted.has(name)) return;
+            counted.add(name);
+            memberCount += 1;
+          };
           for (const r of rows) {
             if (r.ref_kind === "source") {
               for (const n of nodes) {
-                if (n.kind === "source_node" && n.sourceId === r.ref_id && !n.missing && n.enabled && !counted.has(n.id)) {
-                  counted.add(n.id);
-                  memberCount += 1;
-                }
+                if (n.kind === "source_node" && n.sourceId === r.ref_id && !n.missing && n.enabled) countName(n.name);
               }
-            } else if (r.ref_kind === "source_node" && counted.has(r.ref_id)) {
-              // 已被附属来源展开覆盖，不重复计数
             } else {
-              if (r.ref_kind === "source_node") counted.add(r.ref_id);
-              memberCount += 1;
+              countName(byRef.get(`${r.ref_kind}:${r.ref_id}`) ?? `${r.ref_kind}:${r.ref_id}`);
             }
           }
           out.push({
