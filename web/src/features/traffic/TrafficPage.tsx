@@ -82,17 +82,17 @@ export default function TrafficPage() {
           { label: account ? "该用户流量" : "总流量", value: formatBytes(total), icon: Activity, note: account ? `${account} · 近 ${days} 天` : `${days} 天上下行合计` },
           { label: "下载", value: formatBytes(down), icon: ArrowDown, note: `${total ? ((down / total) * 100).toFixed(1) : 0}% 的总流量` },
           { label: "上传", value: formatBytes(up), icon: ArrowUp, note: `${total ? ((up / total) * 100).toFixed(1) : 0}% 的总流量` },
-          { label: account ? "采集点" : "活跃账号", value: account ? String(series.length) : String(accounts.length), icon: UsersRound, note: account ? `近 ${days} 天的采样次数` : `${series.length} 个采集时间点` },
+          { label: account ? "曲线点" : "活跃账号", value: account ? String(series.length) : String(accounts.length), icon: UsersRound, note: account ? `近 ${days} 天 · 已按时间聚合` : `${series.length} 个聚合时间点` },
         ].map(({ label, value, icon: Icon, note }) => <article key={label} className="paper p-4"><div className="flex items-center justify-between"><span className="text-[10px] text-muted">{label}</span><Icon size={14} className="text-[#a59d8f]" /></div><div className="mono mt-2 truncate text-xl font-semibold tracking-[-.04em]">{value}</div><div className="mt-1.5 text-[9px] text-muted">{note}</div></article>)}
       </section>
 
       <section className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.65fr)_minmax(320px,.85fr)]">
         <Panel
           title={account ? `${ownerOf.get(account) ?? account} · 近 ${days} 天流量趋势` : `近 ${days} 天流量趋势`}
-          description={account ? `只看 ${account} 这一个账号，悬停查看每个采集点的明细` : "曲线为每个采集时间点的上下行合计，悬停查看明细"}
+          description={account ? `只看 ${account} 这一个账号，悬停查看每段时间的明细` : "曲线为每段时间的上下行合计，悬停查看明细与平均速率"}
           action={<Badge tone="success" dot>实时采集</Badge>}
         >
-          <div className="p-4">{series.length ? <TrafficChart data={series} height={280} /> : <EmptyState icon={<Activity size={22} />} title="这段时间还没有流量" description="采集器只在有真实增量时上报。不是连接失败，也不需要用假数据填满图表。" />}</div>
+          <div className="p-4">{series.length ? <TrafficChart data={series} height={280} bucketSec={data?.bucketSec ?? 3600} /> : <EmptyState icon={<Activity size={22} />} title="这段时间还没有流量" description="采集器只在有真实增量时上报。不是连接失败，也不需要用假数据填满图表。" />}</div>
         </Panel>
         <Panel title="设备流量簿" description={`按近 ${days} 天总用量排序 · 点一行即可只看这个用户`}>
           <div className="divide-y divide-[#f0f0f0]">

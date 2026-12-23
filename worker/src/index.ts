@@ -14,7 +14,7 @@ import {
   listGroups, listManualNodes, listOverrides, listSourceNodes, listSources, logFetch,
   markSourceFetched, now, patchGroup, patchSource, pruneFetchLogs, renameClient, restoreClient,
   bumpSubVersion, pruneAllMissingNodes, pruneMissingNodes, sumTrafficForAccount,
-  revokeClient, rotateClientToken, setGroupMembers, sumTraffic, trafficSeries, updateManualNode,
+  revokeClient, rotateClientToken, setGroupMembers, sumTraffic, trafficBucketSec, trafficSeries, updateManualNode,
   upsertOverride, upsertSourceNodes, type Env,
 } from "./store";
 
@@ -682,13 +682,14 @@ async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Pro
       // ---- 流量曲线 ----
       if (action === "traffic") {
         const days = Math.max(1, Math.min(90, Number(url.searchParams.get("days") ?? 7)));
-        if (!krEmail) return respond({ ok: true, days, series: [], totals: { up: 0, down: 0 } });
+        const bucketSec = trafficBucketSec(days);
+        if (!krEmail) return respond({ ok: true, days, bucketSec, series: [], totals: { up: 0, down: 0 } });
         const since = ts - days * 86400;
         const [series, totals] = await Promise.all([
-          trafficSeries(env.DB, since, krEmail),
+          trafficSeries(env.DB, since, krEmail, bucketSec),
           sumTrafficForAccount(env.DB, krEmail, since),
         ]);
-        return respond({ ok: true, days, series, totals: { up: totals.up, down: totals.down } });
+        return respond({ ok: true, days, bucketSec, series, totals: { up: totals.up, down: totals.down } });
       }
 
       // ---- 节点结构（脱敏：不给 server/端口/凭据/路径）----
@@ -759,10 +760,17 @@ async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Pro
       const raw = await req.text();
       const secret = String(env.INGEST_SECRET ?? env.COOKIE_SECRET);
       if (!(await hmacVerify(secret, raw, req.headers.get("x-signature") ?? ""))) return bad(401, "签名不匹配");
-      const b = JSON.parse(raw) as { ts?: number; rows?: { account: string; proto: string; up: number; down: number }[] };
+      const b = JSON.parse(raw) as { ts?: number; rows?: { account: string; proto: string; up: number; down: number; ts?: number }[] };
       const ts = Number(b.ts ?? now());
       if (Math.abs(now() - ts) > 600) return bad(400, "时间戳超出窗口");
-      await insertTraffic(env.DB, ts, b.rows ?? []);
+      // 行级 ts 是采集器补报积压时样本的真实时间，允许回溯 30 天；
+      // 未来时间仍只容忍 10 分钟时钟偏差。
+      const rows = (b.rows ?? []).filter((r) => {
+        if (r.ts === undefined) return true;
+        const rowTs = Number(r.ts);
+        return Number.isFinite(rowTs) && rowTs >= now() - 30 * 86400 && rowTs <= now() + 600;
+      });
+      await insertTraffic(env.DB, ts, rows);
       return json({ ok: true, rows: (b.rows ?? []).length });
     }
 
@@ -1273,11 +1281,12 @@ for (const n of nodes) if (!n.missing_at) byType[n.type] = (byType[n.type] ?? 0)
       // 管理端实时数据不做边缘缓存：Cache API 的响应会被 Cloudflare 存成
       // 公开缓存（实测 max-age 被拉长到 4 小时），改了数据页面还显示旧的。
       const since = now() - days * 86400;
+      const bucketSec = trafficBucketSec(days);
       const [accounts, series] = await Promise.all([
         sumTraffic(env.DB, since),
-        trafficSeries(env.DB, since, account),
+        trafficSeries(env.DB, since, account, bucketSec),
       ]);
-      return json({ ok: true, days, account, accounts, series }, { headers: { "cache-control": "no-store" } });
+      return json({ ok: true, days, account, bucketSec, accounts, series }, { headers: { "cache-control": "no-store" } });
     }
 
     return bad(404, "没有这个接口");

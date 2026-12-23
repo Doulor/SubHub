@@ -12,6 +12,7 @@ export default function PortalTraffic({ token }: { token: string }) {
   const [days, setDays] = useState<number>(7);
   const [series, setSeries] = useState<PortalTrafficPoint[]>([]);
   const [totals, setTotals] = useState({ up: 0, down: 0 });
+  const [bucketSec, setBucketSec] = useState(3600);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -22,11 +23,13 @@ export default function PortalTraffic({ token }: { token: string }) {
       try {
         const data = await portalGet<{
           ok: boolean;
+          bucketSec?: number;
           series: PortalTrafficPoint[];
           totals: { up: number; down: number };
         }>("traffic", undefined, { days: String(days) });
         if (!active) return;
         setSeries(data.series);
+        setBucketSec(data.bucketSec ?? 3600);
         setTotals(data.totals);
         setError(null);
       } catch (reason) {
@@ -82,7 +85,7 @@ export default function PortalTraffic({ token }: { token: string }) {
       >
         <div className="p-4">
           {loading ? <LoadingBlock rows={3} />
-            : series.length ? <TrafficChart data={series} height={200} />
+            : series.length ? <TrafficChart data={series} height={200} bucketSec={bucketSec} />
             : <EmptyState title="还没有采集到流量" description="账号刚开始使用时，通常要等几分钟才会有第一个采样点。" />}
         </div>
       </Panel>

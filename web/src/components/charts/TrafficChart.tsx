@@ -2,27 +2,54 @@ import { useId, useMemo, useState } from "react";
 import type { TrafficPoint } from "../../lib/types";
 import { formatBytes, formatDate } from "../../lib/format";
 
-export function TrafficChart({ data, height = 190 }: { data: TrafficPoint[]; height?: number }) {
+/**
+ * 流量趋势图。
+ *
+ * 口径：后端已按 bucketSec 聚合（7 天视图为每小时一点），纵轴是
+ * 每桶的上下行合计字节数。横轴按真实时间等比，不按点序号——
+ * 采集缺口在图上就是缺口（断线），不把几天压成等距点。
+ * 悬停显示该桶流量与折合平均速率。
+ */
+export function TrafficChart({ data, height = 190, bucketSec = 3600 }: { data: TrafficPoint[]; height?: number; bucketSec?: number }) {
   const id = useId().replace(/:/g, "");
   const [active, setActive] = useState<number | null>(null);
   const width = 760;
-  const padding = { left: 8, right: 8, top: 16, bottom: 24 };
+  const padding = { left: 52, right: 8, top: 16, bottom: 24 };
   const chart = useMemo(() => {
     const max = Math.max(1, ...data.map((point) => point.up + point.down));
     const rangeX = width - padding.left - padding.right;
     const rangeY = height - padding.top - padding.bottom;
-    const points = data.map((point, index) => ({
+    const t0 = data.length ? data[0].ts : 0;
+    const t1 = data.length ? data[data.length - 1].ts + bucketSec : 1;
+    const span = Math.max(1, t1 - t0);
+    const points = data.map((point) => ({
       ...point,
-      x: padding.left + (data.length <= 1 ? rangeX / 2 : (index / (data.length - 1)) * rangeX),
+      x: padding.left + ((point.ts + bucketSec / 2 - t0) / span) * rangeX,
       y: padding.top + rangeY - ((point.up + point.down) / max) * rangeY,
     }));
-    const line = points.map((point, index) => `${index ? "L" : "M"}${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(" ");
-    const area = points.length ? `${line} L${points.at(-1)!.x.toFixed(1)},${height - padding.bottom} L${points[0].x.toFixed(1)},${height - padding.bottom} Z` : "";
+    // 相邻桶间隔超过 1.5 个桶宽 = 采集缺口，断线而不是连过去装作连续
+    let line = "";
+    let area = "";
+    points.forEach((point, index) => {
+      const gap = index > 0 && point.ts - points[index - 1].ts > bucketSec * 1.5;
+      line += `${index === 0 || gap ? "M" : "L"}${point.x.toFixed(1)},${point.y.toFixed(1)} `;
+      if (index === 0 || gap) {
+        if (area) area += `L${points[index - 1].x.toFixed(1)},${height - padding.bottom} Z `;
+        area += `M${point.x.toFixed(1)},${height - padding.bottom} L${point.x.toFixed(1)},${point.y.toFixed(1)} `;
+      } else {
+        area += `L${point.x.toFixed(1)},${point.y.toFixed(1)} `;
+      }
+    });
+    if (points.length) area += `L${points.at(-1)!.x.toFixed(1)},${height - padding.bottom} Z`;
     return { points, line, area, max };
-  }, [data, height, padding.bottom, padding.left, padding.right, padding.top]);
+  }, [data, height, bucketSec, padding.bottom, padding.left, padding.right, padding.top]);
 
   if (!data.length) return null;
   const current = active === null ? null : chart.points[active];
+  const bucketLabel = bucketSec >= 86400 ? "天" : bucketSec >= 3600 ? `${bucketSec / 3600} 小时` : `${bucketSec / 60} 分钟`;
+  const xLabels = [0, Math.floor((chart.points.length - 1) / 2), chart.points.length - 1]
+    .filter((index, i, arr) => arr.indexOf(index) === i)
+    .map((index) => chart.points[index]);
 
   return (
     <div className="relative">
@@ -52,7 +79,13 @@ export function TrafficChart({ data, height = 190 }: { data: TrafficPoint[]; hei
         </defs>
         {[0, 1, 2, 3].map((index) => {
           const y = padding.top + ((height - padding.top - padding.bottom) / 3) * index;
-          return <line key={index} x1={padding.left} x2={width - padding.right} y1={y} y2={y} stroke="#ece9e1" strokeDasharray="3 4" />;
+          const value = chart.max * (1 - index / 3);
+          return (
+            <g key={index}>
+              <line x1={padding.left} x2={width - padding.right} y1={y} y2={y} stroke="#ece9e1" strokeDasharray="3 4" />
+              <text x={padding.left - 6} y={y + 3} textAnchor="end" fontSize="9" fill="#a09c91">{index === 3 ? "0" : formatBytes(value)}</text>
+            </g>
+          );
         })}
         <path d={chart.area} fill={`url(#area-${id})`} />
         <path d={chart.line} fill="none" stroke="#d87559" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -62,16 +95,15 @@ export function TrafficChart({ data, height = 190 }: { data: TrafficPoint[]; hei
             <circle cx={current.x} cy={current.y} r="4" fill="#ffffff" stroke="#d87559" strokeWidth="2" />
           </g>
         ) : null}
-        {chart.points.map((point, index) => (
-          (index === 0 || index === chart.points.length - 1 || index === Math.floor(chart.points.length / 2)) ? (
-            <text key={point.ts} x={point.x} y={height - 5} textAnchor={index === 0 ? "start" : index === chart.points.length - 1 ? "end" : "middle"} fontSize="9" fill="#a09c91">{formatDate(point.ts).split(" ")[0]}</text>
-          ) : null
+        {xLabels.map((point, index) => (
+          <text key={point.ts} x={point.x} y={height - 5} textAnchor={index === 0 ? "start" : index === xLabels.length - 1 ? "end" : "middle"} fontSize="9" fill="#a09c91">{formatDate(point.ts).split(" ")[0]}</text>
         ))}
       </svg>
       {current ? (
         <div className="pointer-events-none absolute left-1/2 top-0 z-10 -translate-x-1/2 rounded-lg border border-[#e5e5e5] bg-[#ffffff] px-3 py-2 text-[10px] shadow-lg">
-          <div className="text-muted">{formatDate(current.ts)}</div>
+          <div className="text-muted">{formatDate(current.ts)} 起 · 每{bucketLabel}</div>
           <div className="mono mt-1 font-medium">↓ {formatBytes(current.down)} · ↑ {formatBytes(current.up)}</div>
+          <div className="mono mt-0.5 text-muted">平均 {(((current.up + current.down) * 8) / bucketSec / 1e6).toFixed(1)} Mbps</div>
         </div>
       ) : null}
     </div>

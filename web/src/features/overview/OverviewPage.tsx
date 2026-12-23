@@ -57,7 +57,7 @@ export default function OverviewPage() {
           action={<button className="flex items-center gap-1 text-[10px] text-[#a07761] hover:text-[#c05e43]" onClick={() => navigate("traffic")}>完整流量 <ArrowUpRight size={12} /></button>}
         >
           <div className="px-4 pb-3 pt-4">
-            {traffic.series.length ? <TrafficChart data={traffic.series} height={205} /> : (
+            {traffic.series.length ? <TrafficChart data={traffic.series} height={205} bucketSec={traffic.bucketSec} /> : (
               <div className="flex h-[190px] flex-col items-center justify-center text-center">
                 <Activity size={24} className="mb-3 text-[#c5beb0]" />
                 <div className="text-xs font-medium">流量本刚翻开</div>

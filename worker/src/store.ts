@@ -569,14 +569,16 @@ export interface TrafficPoint {
   down: number;
 }
 
-export async function insertTraffic(db: D1Database, ts: number, rows: { account: string; proto: string; up: number; down: number }[]): Promise<void> {
+export async function insertTraffic(db: D1Database, ts: number, rows: { account: string; proto: string; up: number; down: number; ts?: number }[]): Promise<void> {
+  // 行可带自己的 ts：采集器补报积压时按样本真实时间分桶上报，
+  // 不把几小时的流量堆成一个尖峰点。无 ts 的行用批次 ts。
   const stmts = rows.map((r) =>
     db
       .prepare(
         `INSERT INTO traffic_snapshots (ts, account, proto, up_bytes, down_bytes) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(ts, account, proto) DO UPDATE SET up_bytes = excluded.up_bytes, down_bytes = excluded.down_bytes`,
       )
-      .bind(ts, r.account, r.proto, r.up, r.down),
+      .bind(r.ts ?? ts, r.account, r.proto, r.up, r.down),
   );
   if (stmts.length) await db.batch(stmts);
 }
@@ -618,28 +620,36 @@ export async function sumTrafficForAccount(
   return { up: row?.up ?? 0, down: row?.down ?? 0, samples: row?.samples ?? 0 };
 }
 
+/** 按查看跨度选聚合粒度：点数控制在 ~200 以内，曲线才看得出日常起伏。 */
+export function trafficBucketSec(days: number): number {
+  if (days <= 2) return 300; // 5 分钟
+  if (days <= 14) return 3600; // 1 小时
+  if (days <= 45) return 6 * 3600; // 6 小时
+  return 86400; // 1 天
+}
+
 export async function trafficSeries(
   db: D1Database,
   sinceTs: number,
   account: string | null = null,
+  bucketSec = 3600,
 ): Promise<{ ts: number; up: number; down: number }[]> {
-  // 传 account 时只取该账号的曲线；同一账号可能同时走 xray 和 hy2，按 ts 合并
-  if (account) {
-    const { results } = await db
-      .prepare(
-        `SELECT ts, SUM(up_bytes) AS up, SUM(down_bytes) AS down
-         FROM traffic_snapshots WHERE ts >= ? AND account = ? GROUP BY ts ORDER BY ts`,
-      )
-      .bind(sinceTs, account)
-      .all<{ ts: number; up: number; down: number }>();
-    return results;
-  }
+  // 按时间桶聚合（ts 为桶起点）。旧版直接画 5 分钟原始点：7 天有近
+  // 2000 个点，纵轴被单个突发尖峰撑满，日常几十 MB 全压成直线。
+  // 传 account 时只取该账号；同一账号 xray + hy2 在桶内合并。
+  const bucket = Math.max(60, Math.floor(bucketSec));
+  const accountClause = account ? " AND account = ?" : "";
+  const binds: (number | string)[] = account
+    ? [bucket, bucket, sinceTs, account]
+    : [bucket, bucket, sinceTs];
   const { results } = await db
     .prepare(
-      `SELECT ts, SUM(up_bytes) AS up, SUM(down_bytes) AS down
-       FROM traffic_snapshots WHERE ts >= ? GROUP BY ts ORDER BY ts`,
+      // CAST 必须写：D1 把 JS number 按 REAL 绑定，ts/3600.0 是浮点除法，
+      // 分组会退化成每个原始点一组，聚合等于没做。
+      `SELECT (ts / CAST(? AS INTEGER)) * CAST(? AS INTEGER) AS ts, SUM(up_bytes) AS up, SUM(down_bytes) AS down
+       FROM traffic_snapshots WHERE ts >= ?${accountClause} GROUP BY 1 ORDER BY 1`,
     )
-    .bind(sinceTs)
+    .bind(...binds)
     .all<{ ts: number; up: number; down: number }>();
   return results;
 }

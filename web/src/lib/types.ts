@@ -109,6 +109,8 @@ export interface TrafficPoint {
 export interface Traffic {
   ok: boolean;
   days: number;
+  /** 曲线聚合粒度（秒）：7 天视图为 3600，每小时一点 */
+  bucketSec: number;
   accounts: TrafficAccount[];
   series: TrafficPoint[];
 }
