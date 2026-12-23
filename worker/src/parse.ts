@@ -29,9 +29,36 @@ export function detectFormat(body: string, contentType: string | null): "clash" 
   const head = body.trimStart().slice(0, 200);
   if (head.startsWith("{") && head.includes('"outbounds"')) return "singbox";
   if (head.startsWith("{") && /"proxies"\s*:/.test(body.slice(0, 2000))) return "clash";
-  if (/^\s*proxies\s*:/m.test(body.slice(0, 4000))) return "clash";
+  // 不能只看开头一段：有些机场（如 GLaDOS）的完整配置在 proxies: 之前
+  // 塞了很长的 dns/tun/sniffer 头，截断扫描会把 YAML 误判成 base64，
+  // 解析出 0 个节点还报 ok。全量扫顶层键，成本可忽略。
+  if (/^proxies\s*:/m.test(body)) return "clash";
+  if (/^(proxy-groups|proxy-providers|mixed-port)\s*:/m.test(body)) return "clash";
   if (contentType?.includes("yaml")) return "clash";
   return "base64";
+}
+
+/** base64/base64url 解码，容忍缺失的 padding（不少机场省略尾部 =）。 */
+export function b64Decode(text: string): string {
+  const normalized = text.trim().replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+  const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+  return atob(padded);
+}
+
+/**
+ * 0 节点时的结构诊断：只报格式标记与长度，不回显正文
+ * （正文含节点凭据，不能进 last_error 给面板看）。
+ */
+export function describeBody(body: string, contentType: string | null): string {
+  const markers: string[] = [];
+  if (/^proxies\s*:/m.test(body)) markers.push("proxies:");
+  if (/^proxy-providers\s*:/m.test(body)) markers.push("proxy-providers:");
+  if (/^proxy-groups\s*:/m.test(body)) markers.push("proxy-groups:");
+  if (/^\[Proxy\]/m.test(body)) markers.push("[Proxy]");
+  if (/^\[server_local\]/m.test(body)) markers.push("[server_local]");
+  const uriCount = (body.match(/:\/\//g) ?? []).length;
+  if (uriCount) markers.push(`uri×${uriCount}`);
+  return `format=${detectFormat(body, contentType)} len=${body.length} ct=${contentType ?? "-"} markers=${markers.join(",") || "none"}`;
 }
 
 /** 假节点？ */
@@ -69,7 +96,7 @@ export function parseClash(text: string): ProxyNode[] {
 export function parseBase64List(text: string): ProxyNode[] {
   let decoded = "";
   try {
-    decoded = atob(text.trim().replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/"));
+    decoded = b64Decode(text);
   } catch {
     // 有些源直接给明文 URI 列表
     decoded = text;
@@ -113,7 +140,7 @@ function queryMap(search: string): Record<string, string> {
 
 function parseVmess(uri: string): ProxyNode | null {
   const body = uri.slice("vmess://".length);
-  const json = JSON.parse(atob(body)) as Record<string, unknown>;
+  const json = JSON.parse(b64Decode(body)) as Record<string, unknown>;
   const server = str(json.add);
   const port = Number(json.port);
   if (!server || !Number.isFinite(port)) return null;
@@ -207,7 +234,7 @@ function parseShadowsocks(uri: string): ProxyNode | null {
   if (at < 0) return null;
   let userinfo = noScheme.slice(0, at);
   try {
-    if (!userinfo.includes(":")) userinfo = atob(userinfo);
+    if (!userinfo.includes(":")) userinfo = b64Decode(userinfo);
     else userinfo = decodeURIComponent(userinfo);
   } catch {
     /* 保持原样 */

@@ -3,7 +3,7 @@
  * 路由清单与字段说明见 docs/subhub-api.md。
  */
 import { decryptText, encryptText, hmacSign, hmacVerify, randomToken, sha256Hex } from "./crypto";
-import { fingerprintOf, parseAny, type ProxyNode } from "./parse";
+import { describeBody, fingerprintOf, parseAny, type ProxyNode } from "./parse";
 import { renderBase64, renderClash, renderSingbox, unsupportedForBase64, type GroupSpec } from "./render";
 import {
   clearOverride, deleteClientPermanently, deleteGroup, deleteManualNode, deleteSource, getClient, getClientByTokenHash,
@@ -142,6 +142,18 @@ async function refreshSource(env: Env, sourceId: string): Promise<{ status: stri
   } catch (err) {
     const msg = String(err).slice(0, 200);
     await markSourceFetched(env.DB, sourceId, { status: "parse_error", error: msg });
+    return { status: "parse_error", added: 0, removed: 0, total: 0, error: msg };
+  }
+
+  if (nodes.length === 0) {
+    // 抓到了但一个节点都没解析出来：多半是格式没认出来（或上游给了
+    // proxy-providers / Surge 之类不支持的格式）。不能报 ok，更不能拿
+    // 空列表去 upsert 把已有节点全标失效。诊断只含结构标记，不含正文。
+    const msg = `解析出 0 个节点（${describeBody(text, contentType)}）`;
+    await markSourceFetched(env.DB, sourceId, {
+      status: "parse_error", error: msg,
+      quotaTotal: quota.total ?? null, quotaUsed: quota.used ?? null, expireAt: quota.expire ?? null,
+    });
     return { status: "parse_error", added: 0, removed: 0, total: 0, error: msg };
   }
 
