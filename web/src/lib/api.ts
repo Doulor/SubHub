@@ -154,11 +154,19 @@ export const api = {
     id: string,
     value: { name?: string; format?: Format; groupId?: string; action?: "rotate" | "restore" },
   ) =>
-    request<{ ok: boolean; token?: string; url?: string }>(`/api/clients/${id}`, json("PATCH", value)),
-  revokeClient: (id: string) => request<{ ok: boolean }>(`/api/clients/${id}`, json("DELETE")),
-  /** 永久删除设备记录（吊销是软删除，这个是彻底移除）。 */
+    request<{ ok: boolean; token?: string; url?: string; kr?: "none" | "queued" }>(
+      `/api/clients/${id}`,
+      json("PATCH", value),
+    ),
+  /** 封禁设备：订阅改下发空白配置，并停用绑定的 kr 账号（kr 说明停用结果）。 */
+  revokeClient: (id: string) =>
+    request<{ ok: boolean; kr: "none" | "shared" | "queued" }>(`/api/clients/${id}`, json("DELETE")),
+  /** 永久删除设备记录（封禁保留记录下发空白配置，这个是彻底移除，链接随即 404）。 */
   deleteClientPermanently: (id: string) =>
-    request<{ ok: boolean; purged: boolean }>(`/api/clients/${id}?purge=1`, json("DELETE")),
+    request<{ ok: boolean; purged: boolean; kr: "none" | "shared" | "queued" }>(
+      `/api/clients/${id}?purge=1`,
+      json("DELETE"),
+    ),
   /** 取回该设备的订阅链接（token 加密存储，随时可复制） */
   clientLink: (id: string) => request<{ ok: boolean; url: string }>(`/api/clients/${id}/link`),
   clientFetches: (id: string) =>
@@ -168,7 +176,7 @@ export const api = {
   getKrAccounts: () =>
     request<{
       ok: boolean;
-      accounts: { email: string; hasUuid: boolean; hasHy2: boolean; syncedAt: number; boundTo: string | null }[];
+      accounts: { email: string; hasUuid: boolean; hasHy2: boolean; enabled: boolean; syncedAt: number; boundTo: string | null }[];
     }>("/api/kr-accounts"),
 
   /** 新建 kr 节点账号：面板发起，kr 节点 1 分钟内自动创建（x-ui client + hy2 用户） */

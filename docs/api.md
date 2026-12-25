@@ -216,14 +216,16 @@
 ```json
 { "name"?: "…", "format"?: "base64", "groupId"?: "uuid" }   // 普通改名/改分组
 { "action": "rotate" }    // 换 token → 返回 { ok, token, url }，旧链接立即失效
-{ "action": "restore" }   // 解除吊销
+{ "action": "restore" }   // 解除封禁，并排队重新启用绑定的 kr 账号 → 返回 { ok, kr }
 ```
 
 ### DELETE /api/clients/:id
-吊销（软删除，`revokedAt` 置值）。吊销后 `/sub/<token>` 返回 404，可用 `{"action":"restore"}` 恢复。
+封禁（软删除，`revokedAt` 置值，记录保留）。封禁后 `/sub/<token>` 不再返回真实节点，而是下发**合法的空白配置**（clash 只剩直连组、sing-box 只剩 direct、base64 一个本机占位节点），客户端下次自动更新时把旧节点整份替换掉；返回 404 只会让客户端保留旧配置。绑定的 kr 账号同时排队停用（x-ui `enable=false` + hy2 移除用户，kr agent 约 1 分钟内执行；账号被别的未封禁设备共用时不动）。响应 `{ ok, kr: "none" | "shared" | "queued" }`。可用 `{"action":"restore"}` 解除，kr 账号按原 uuid 重新启用。
+
+注意：空白配置清的是正常更新的客户端；提前抄走的机场节点凭据不受影响（所有用户共用同一套上游凭据），只能靠上游轮换凭据切断。
 
 ### DELETE /api/clients/:id?purge=1
-永久删除设备记录（不可恢复）。订阅链接立即失效；该设备的拉取日志保留时间/UA/地区，但 `client_id` 置空、不再关联设备。
+永久删除设备记录（不可恢复），绑定的 kr 账号同样排队停用。记录删掉后 token 不再被认、订阅返回 404，空白配置也下发不了——想先清空对方客户端节点，应先封禁、等它更新过再删。该设备的拉取日志保留时间/UA/地区，但 `client_id` 置空、不再关联设备。
 
 ### GET /api/clients/:id/fetches
 ```json
@@ -251,7 +253,7 @@ profile-update-interval: 6
 subscription-userinfo: upload=0; download=<各源已用之和>; total=<各源配额之和>; expire=0
 ```
 
-- 无效/已吊销 token → **404**（不区分，防枚举）
+- 无效 token → **404**；已封禁设备的 token 返回 **200 空白配置**（见上），响应头带 `x-subhub-revoked: 1`、`profile-update-interval: 1`
 - `base64` 格式**没有策略组概念**，只有节点列表（v2rayN/小火箭就是这个限制）
 - `singbox` 会把 `load-balance` 降级成 `urltest`（sing-box 没这个类型）
 

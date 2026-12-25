@@ -4,8 +4,10 @@
 
 流程：
   1. 拉取待处理任务（共享密钥）
-  2. create → 调 3x-ui API 加 client（不重启 x-ui）
-              → 向 hy2 的 config.yaml 追加 userpass 用户并重启容器（约 1-2 秒）
+  2. create  → 调 3x-ui API 加 client（不重启 x-ui）
+               → 向 hy2 的 config.yaml 追加 userpass 用户并重启容器（约 1-2 秒）
+     disable → x-ui client 置 enable=false，hy2 移除该用户（封禁设备时）
+     enable  → x-ui client 置 enable=true（账号已被删则按原 uuid 重建），hy2 加回用户
   3. 回写结果（uuid + hy2 密码），SubHub 直接入库，面板即可绑定
 
 配置：/opt/kr-agent.conf
@@ -70,9 +72,40 @@ def xui_login():
         return False
 
 
-def xui_add_client(email):
+def xui_get_client(email):
+    """按 email 找 inbound 里的 client，找不到返回 None，请求失败返回 False。"""
+    out = http(["-s", "-m", "15", "-b", COOKIE,
+                XUI_BASE + "/panel/api/inbounds/get/%d" % INBOUND_ID])
+    try:
+        res = json.loads(out)
+        settings = json.loads(res["obj"]["settings"])
+    except Exception:
+        log("get inbound parse failed: %s" % out[:150])
+        return False
+    for c in settings.get("clients", []):
+        if c.get("email") == email:
+            return c
+    return None
+
+
+def xui_update_client(client):
+    payload = {"id": INBOUND_ID, "settings": json.dumps({"clients": [client]})}
+    out = http(["-s", "-m", "20", "-b", COOKIE, "-X", "POST",
+                XUI_BASE + "/panel/api/inbounds/updateClient/" + str(client["id"]),
+                "-H", "content-type: application/json",
+                "-d", json.dumps(payload)])
+    try:
+        res = json.loads(out)
+    except Exception:
+        return "updateClient 返回无法解析: %s" % out[:150]
+    if not res.get("success"):
+        return "updateClient 失败: %s" % res.get("msg")
+    return None
+
+
+def xui_add_client(email, uuid_hint=None):
     import uuid as uuidlib
-    new_uuid = str(uuidlib.uuid4())
+    new_uuid = uuid_hint or str(uuidlib.uuid4())
     client = {
         "id": new_uuid, "flow": "", "email": email, "limitIp": 0,
         "totalGB": 0, "expiryTime": 0, "enable": True, "tgId": "", "subId": "",
@@ -108,6 +141,11 @@ def hy2_add_user(email, password):
     src = src[:block_end] + entry + src[block_end:]
     with open(HY2_CONFIG, "w") as fh:
         fh.write(src)
+    hy2_restart()
+    return None
+
+
+def hy2_restart():
     out = http(["-s", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST",
                 "--unix-socket", "/var/run/docker.sock",
                 "http://localhost/containers/hy2/restart"])
@@ -115,6 +153,20 @@ def hy2_add_user(email, password):
         # 退回 docker CLI
         subprocess.run(["docker", "restart", "hy2"], stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, timeout=60)
+
+
+def hy2_remove_user(email):
+    """从 config.yaml 的 auth.userpass 删掉该用户并重启容器；本来就没有则不动。"""
+    try:
+        src = open(HY2_CONFIG).read()
+    except Exception as exc:
+        return "读取 hy2 配置失败: %s" % exc
+    new_src, n = re.subn(r'^[ \t]*"%s":.*\n' % re.escape(email), "", src, flags=re.M)
+    if not n:
+        return None
+    with open(HY2_CONFIG, "w") as fh:
+        fh.write(new_src)
+    hy2_restart()
     return None
 
 
@@ -144,6 +196,47 @@ def handle(task):
             return {"ok": False, "error": hy2_err, "uuid": new_uuid}
         log("created %s uuid=%s" % (email, new_uuid))
         return {"ok": True, "uuid": new_uuid, "hy2Password": pw}
+    if task["action"] in ("disable", "enable"):
+        enable = task["action"] == "enable"
+        if not xui_login():
+            return {"ok": False, "error": "x-ui 登录失败"}
+        client = xui_get_client(email)
+        if client is False:
+            return {"ok": False, "error": "读取 x-ui inbound 失败"}
+        uuid = None
+        if client is None:
+            if enable:
+                # 账号已被删：按 SubHub 存的原 uuid 重建，旧配置里的凭据继续有效
+                payload = {}
+                try:
+                    payload = json.loads(task.get("payload") or "{}")
+                except Exception:
+                    pass
+                uuid, err = xui_add_client(email, payload.get("uuid"))
+                if err:
+                    return {"ok": False, "error": err}
+            # disable 时账号本来就不存在，xray 侧视为已停用
+        else:
+            uuid = client.get("id")
+            if bool(client.get("enable", True)) != enable:
+                client["enable"] = enable
+                err = xui_update_client(client)
+                if err:
+                    return {"ok": False, "error": err}
+        if enable:
+            pw = hy2_password(email)
+            if not pw:
+                return {"ok": False, "error": "hy2 密码计算失败", "uuid": uuid}
+            hy2_err = hy2_add_user(email, pw)
+            if hy2_err:
+                return {"ok": False, "error": hy2_err, "uuid": uuid}
+            log("enabled %s uuid=%s" % (email, uuid))
+            return {"ok": True, "uuid": uuid, "hy2Password": pw}
+        hy2_err = hy2_remove_user(email)
+        if hy2_err:
+            return {"ok": False, "error": hy2_err}
+        log("disabled %s" % email)
+        return {"ok": True}
     return {"ok": False, "error": "不支持的动作: %s" % task["action"]}
 
 

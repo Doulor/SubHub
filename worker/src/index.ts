@@ -4,12 +4,13 @@
  */
 import { decryptText, encryptText, hmacSign, hmacVerify, randomToken, sha256Hex } from "./crypto";
 import { describeBody, fingerprintOf, parseAny, type ProxyNode } from "./parse";
-import { renderBase64, renderClash, renderSingbox, unsupportedForBase64, type GroupSpec } from "./render";
+import { renderBase64, renderBlank, renderClash, renderSingbox, unsupportedForBase64, type GroupSpec } from "./render";
 import {
   clearOverride, deleteClientPermanently, deleteGroup, deleteManualNode, deleteSource, getClient, getClientByTokenHash,
   getGroup, getKrAccount, getManualNode, getSetting, setSetting, getSource, insertClient, insertGroup, insertManualNode,
   setClientTokenEnc,
   listKrAccounts, listKrTemplates, setClientKrEmail, upsertKrAccounts, type KrAccountRow,
+  countOtherActiveClientsWithKrEmail, getKrAccountRow, queueKrTask, setKrAccountEnabled,
   insertSource, insertTraffic, listAllSourceNodes, listClients, listFetches, listGroupMembers,
   listGroups, listManualNodes, listOverrides, listSourceNodes, listSources, logFetch,
   markSourceFetched, now, patchGroup, patchSource, pruneFetchLogs, renameClient, restoreClient,
@@ -428,12 +429,57 @@ async function renderAny(env: Env, format: string, groupId: string | null, krAcc
   return { body: renderClash(proxies, groups, final), contentType: "text/yaml; charset=utf-8", groupName: final, count: proxies.length, unsupported: [] as string[] };
 }
 
+/**
+ * 封禁/删除设备时停用它绑定的 kr 账号（x-ui client 置 enable=false、hy2 移除用户）。
+ * 共用账号（还有别的未封禁设备在用）不动，免得误伤；没绑账号则无事可做。
+ * 真正执行在 kr agent（每分钟拉任务），这里只排队并先把库里状态置为停用。
+ */
+async function queueKrDisable(env: Env, client: { id: string; kr_email: string | null }): Promise<"none" | "shared" | "queued"> {
+  if (!client.kr_email) return "none";
+  if ((await countOtherActiveClientsWithKrEmail(env.DB, client.kr_email, client.id)) > 0) return "shared";
+  await setKrAccountEnabled(env.DB, client.kr_email, false);
+  await queueKrTask(env.DB, "disable", client.kr_email);
+  return "queued";
+}
+
+/** 恢复设备时重新启用 kr 账号；带上原 uuid，agent 能原样重建、旧配置不用改。 */
+async function queueKrEnable(env: Env, client: { id: string; kr_email: string | null }): Promise<"none" | "queued"> {
+  if (!client.kr_email) return "none";
+  const account = await getKrAccountRow(env.DB, client.kr_email);
+  await setKrAccountEnabled(env.DB, client.kr_email, true);
+  await queueKrTask(env.DB, "enable", client.kr_email, account?.uuid ? { uuid: account.uuid } : null);
+  return "queued";
+}
+
 async function handleSubscribe(req: Request, env: Env, ctx: ExecutionContext, token: string): Promise<Response> {
-  const client = await getClientByTokenHash(env.DB, await sha256Hex(token));
+  const client = await getClientByTokenHash(env.DB, await sha256Hex(token), true);
   if (!client) return new Response("Not Found", { status: 404 });
 
   const url = new URL(req.url);
   const format = (url.searchParams.get("format") ?? client.format ?? "clash").toLowerCase();
+
+  // 已封禁：下发合法的空白配置，让客户端下次更新时把旧节点整份替换掉。
+  // 返回 404 只会让客户端保留旧配置继续用。不走边缘缓存，封禁立刻生效。
+  if (client.revoked_at) {
+    const blank = renderBlank(format);
+    try {
+      await logFetch(env.DB, {
+        clientId: client.id, format,
+        ua: req.headers.get("user-agent"),
+        country: (req as Request & { cf?: { country?: string } }).cf?.country ?? null,
+      });
+    } catch { /* 日志失败不影响订阅 */ }
+    return new Response(blank.body, {
+      headers: {
+        "content-type": blank.contentType,
+        "cache-control": "no-store",
+        "profile-title": "已停用",
+        "profile-update-interval": "1",
+        "x-subhub-revoked": "1",
+      },
+    });
+  }
+
   const groupId = url.searchParams.get("group") ?? client.group_id;
 
   // ---- 边缘缓存 ----
@@ -793,15 +839,19 @@ async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Pro
       if (!key || key !== expected) return bad(401, "密钥不匹配");
       const taskId = krTaskMatch[1];
       const b = await body<{ ok: boolean; uuid?: string; hy2Password?: string; error?: string }>(req);
-      const task = await env.DB.prepare("SELECT * FROM kr_tasks WHERE id = ?").bind(taskId).first<{ email: string }>();
+      const task = await env.DB.prepare("SELECT * FROM kr_tasks WHERE id = ?").bind(taskId).first<{ email: string; action: string }>();
       if (!task) return bad(404, "任务不存在");
       const ts = Math.floor(Date.now() / 1000);
       await env.DB
         .prepare("UPDATE kr_tasks SET status = ?, result = ?, updated_at = ? WHERE id = ?")
         .bind(b.ok ? "done" : "failed", b.error ?? null, ts, taskId)
         .run();
-      if (b.ok && b.uuid) {
-        await upsertKrAccounts(env.DB, [{ email: task.email, uuid: b.uuid, hy2Password: b.hy2Password ?? null }]);
+      if (b.ok && task.action === "disable") {
+        await setKrAccountEnabled(env.DB, task.email, false);
+      } else if (b.ok && b.uuid) {
+        await upsertKrAccounts(env.DB, [{ email: task.email, uuid: b.uuid, hy2Password: b.hy2Password ?? null, enabled: true }]);
+      } else if (b.ok && task.action === "enable") {
+        await setKrAccountEnabled(env.DB, task.email, true);
       }
       return json({ ok: true });
     }
@@ -811,11 +861,17 @@ async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Pro
       const raw = await req.text();
       const secret = String(env.INGEST_SECRET ?? env.COOKIE_SECRET);
       if (!(await hmacVerify(secret, raw, req.headers.get("x-signature") ?? ""))) return bad(401, "签名不匹配");
-      const b = JSON.parse(raw) as { accounts?: { email: string; uuid?: string; hy2Password?: string }[] };
+      const b = JSON.parse(raw) as { accounts?: { email: string; uuid?: string; hy2Password?: string; enabled?: boolean }[] };
       const rows = (b.accounts ?? [])
         .filter((a) => a.email)
-        .map((a) => ({ email: String(a.email), uuid: a.uuid ?? null, hy2Password: a.hy2Password ?? null }));
+        .map((a) => ({ email: String(a.email), uuid: a.uuid ?? null, hy2Password: a.hy2Password ?? null, enabled: a.enabled !== false }));
       if (!rows.length) return bad(400, "accounts 为空");
+      // 有待执行的停用/启用任务时，以任务的目标状态为准，别让同步把刚封的账号又标回启用。
+      const { results: pending } = await env.DB
+        .prepare("SELECT email, action FROM kr_tasks WHERE status = 'pending' AND action IN ('disable', 'enable')")
+        .all<{ email: string; action: string }>();
+      const desired = new Map(pending.map((t) => [t.email, t.action === "enable"]));
+      for (const r of rows) if (desired.has(r.email)) r.enabled = desired.get(r.email) as boolean;
       await upsertKrAccounts(env.DB, rows);
       return json({ ok: true, synced: rows.length });
     }
@@ -862,6 +918,7 @@ async function handleRequest(req: Request, env: Env, ctx: ExecutionContext): Pro
           email: a.email,
           hasUuid: Boolean(a.uuid),
           hasHy2: Boolean(a.hy2_password),
+          enabled: Boolean(a.enabled),
           syncedAt: a.synced_at,
           boundTo: boundBy.get(a.email) ?? null,
         })),
@@ -1239,7 +1296,8 @@ for (const n of nodes) if (!n.missing_at) byType[n.type] = (byType[n.type] ?? 0)
         }
         if (b.action === "restore") {
           await restoreClient(env.DB, id);
-          return json({ ok: true });
+          const kr = await queueKrEnable(env, cur);
+          return json({ ok: true, kr });
         }
         if (b.name || b.format) await renameClient(env.DB, id, b.name ?? cur.name, b.format);
         if (b.groupId !== undefined) {
@@ -1251,13 +1309,18 @@ for (const n of nodes) if (!n.missing_at) byType[n.type] = (byType[n.type] ?? 0)
         return json({ ok: true });
       }
       if (method === "DELETE") {
-        // 默认吊销（可恢复）；?purge=1 才是永久删除记录。
+        const cur = await getClient(env.DB, id);
+        if (!cur) return bad(404, "客户端不存在");
+        // 默认封禁（可恢复）：订阅改为下发空白配置，并停用绑定的 kr 账号。
+        // ?purge=1 才是永久删除记录；删掉后 token 不再被认，空白配置也下发不了，
+        // 想先清空对方客户端应先封禁、等它更新过再删。kr 账号两种情况都停。
+        const kr = await queueKrDisable(env, cur);
         if (url.searchParams.get("purge") === "1") {
           await deleteClientPermanently(env.DB, id);
-          return json({ ok: true, purged: true });
+          return json({ ok: true, purged: true, kr });
         }
         await revokeClient(env.DB, id);
-        return json({ ok: true });
+        return json({ ok: true, kr });
       }
     }
 

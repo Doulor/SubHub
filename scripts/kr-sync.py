@@ -60,7 +60,9 @@ def xui_accounts():
         email = c.get("email")
         uuid = c.get("id")
         if email and uuid:
-            out.append({"email": str(email), "uuid": str(uuid)})
+            # enable=false 是封禁停用的账号，同步时要把状态带过去，别在 SubHub 里标回启用
+            out.append({"email": str(email), "uuid": str(uuid),
+                        "enabled": bool(c.get("enable", True))})
     return out
 
 

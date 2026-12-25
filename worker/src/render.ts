@@ -188,3 +188,34 @@ export function renderSingbox(nodes: ProxyNode[], groups: GroupSpec[], finalGrou
   };
   return JSON.stringify(doc, null, 2);
 }
+
+/**
+ * 封禁设备的空白配置：合法、能被客户端正常更新替换，但不含任何真实节点。
+ * 返回 404 只会让客户端保留旧配置，所以封禁必须下发一份能覆盖旧配置的空配置。
+ * base64 格式给一个指向本机的占位节点：空内容会被多数客户端当成更新失败。
+ */
+export function renderBlank(format: string): { body: string; contentType: string } {
+  if (format === "base64") {
+    const dummy = `ss://${b64("aes-128-gcm:disabled")}@127.0.0.1:1#${encodeURIComponent("已停用")}`;
+    return { body: b64(dummy), contentType: "text/plain; charset=utf-8" };
+  }
+  if (format === "singbox") {
+    const doc = {
+      log: { level: "info", timestamp: true },
+      outbounds: [{ type: "direct", tag: "direct" }],
+      route: { rules: [], final: "direct", auto_detect_interface: true },
+    };
+    return { body: JSON.stringify(doc, null, 2), contentType: "application/json; charset=utf-8" };
+  }
+  const doc = {
+    "mixed-port": 7890,
+    "allow-lan": false,
+    mode: "rule",
+    "log-level": "info",
+    ipv6: false,
+    proxies: [{ name: "已停用（直连）", type: "direct" }],
+    "proxy-groups": [{ name: "已停用", type: "select", proxies: ["已停用（直连）", "DIRECT"] }],
+    rules: ["MATCH,已停用"],
+  };
+  return { body: YAML.stringify(doc), contentType: "text/yaml; charset=utf-8" };
+}

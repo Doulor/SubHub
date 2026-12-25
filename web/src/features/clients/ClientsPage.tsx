@@ -246,7 +246,7 @@ export default function ClientsPage() {
         {clients.map((client, index) => <article key={client.id} className={`paper stagger-in flex min-w-0 flex-col p-4 ${client.revokedAt ? "opacity-60" : ""}`} style={{ animationDelay: `${index * 35}ms` }}>
           <div className="flex items-start gap-3">
             <span className={`flex size-10 shrink-0 items-center justify-center rounded-xl ${client.revokedAt ? "bg-[#f5f5f5] text-[#98958c]" : "bg-[#edf2eb] text-[#6e8e77]"}`}>{/phone|手机|iphone|ipad/i.test(client.name) ? <Smartphone size={18} /> : <Laptop size={18} />}</span>
-            <div className="min-w-0 flex-1"><div className="flex items-center gap-2"><h2 className="truncate text-[13px] font-semibold">{client.name}</h2><Badge tone={client.revokedAt ? "danger" : "success"} dot>{client.revokedAt ? "已吊销" : "有效"}</Badge></div><div className="mt-1 text-[10px] text-muted">创建于 {formatDate(client.createdAt)}</div></div>
+            <div className="min-w-0 flex-1"><div className="flex items-center gap-2"><h2 className="truncate text-[13px] font-semibold">{client.name}</h2><Badge tone={client.revokedAt ? "danger" : "success"} dot>{client.revokedAt ? "已封禁" : "有效"}</Badge></div><div className="mt-1 text-[10px] text-muted">创建于 {formatDate(client.createdAt)}</div></div>
             <IconButton label="编辑设备" icon={KeyRound} onClick={() => openEditor(client)} />
           </div>
           <div className="my-4 grid grid-cols-3 divide-x divide-[#eeeeee] rounded-xl bg-[#fafafa] py-3 text-center">
@@ -260,11 +260,11 @@ export default function ClientsPage() {
             <Button size="sm" icon={Copy} disabled={Boolean(client.revokedAt)} onClick={() => void copyExistingLink(client)}>复制链接</Button>
             <Button size="sm" icon={Eye} onClick={() => { previewData.setData(null); setPreview({ client, format: client.format }); }}>预览</Button>
             <Button size="sm" icon={Clock3} onClick={() => setLogsFor(client)}>记录</Button>
-            {!client.revokedAt ? <Button size="sm" variant="danger" icon={ShieldOff} disabled={busy} onClick={() => setConfirm({ client, action: "revoke" })}>吊销</Button> : <Button size="sm" icon={RotateCcw} loading={busy} onClick={async () => { setBusy(true); try { await api.updateClient(client.id, { action: "restore" }); notify("success", "钥匙已恢复", client.name); await reload(true); } catch (reason) { notify("error", "恢复失败", errorMessage(reason)); } finally { setBusy(false); } }}>恢复使用</Button>}
+            {!client.revokedAt ? <Button size="sm" variant="danger" icon={ShieldOff} disabled={busy} onClick={() => setConfirm({ client, action: "revoke" })}>封禁</Button> : <Button size="sm" icon={RotateCcw} loading={busy} onClick={async () => { setBusy(true); try { const res = await api.updateClient(client.id, { action: "restore" }); notify("success", "设备已恢复", res.kr === "queued" ? `${client.name} · 节点账号重新启用已排队，约 1 分钟生效` : client.name); await reload(true); } catch (reason) { notify("error", "恢复失败", errorMessage(reason)); } finally { setBusy(false); } }}>恢复使用</Button>}
             <Button size="sm" variant="ghost" icon={Trash2} className="ml-auto text-[#b84d4d] hover:bg-[#fff3f0]" disabled={busy} onClick={() => setConfirm({ client, action: "purge" })}>删除</Button>
           </div>
         </article>)}
-      </div> : <Panel><EmptyState icon={<KeyRound size={21} />} title="还没有设备钥匙" description="为手机或电脑创建独立订阅链接，丢失或不再使用时可以单独吊销。" action={<Button variant="primary" icon={Plus} onClick={() => openEditor("new")}>创建第一把钥匙</Button>} /></Panel>}
+      </div> : <Panel><EmptyState icon={<KeyRound size={21} />} title="还没有设备钥匙" description="为手机或电脑创建独立订阅链接，丢失或不再使用时可以单独封禁。" action={<Button variant="primary" icon={Plus} onClick={() => openEditor("new")}>创建第一把钥匙</Button>} /></Panel>}
 
       <Dialog
         open={accountOpen}
@@ -301,7 +301,7 @@ export default function ClientsPage() {
               <option value="">不绑定（共用默认账号）</option>
               {krAccounts.map((account) => (
                 <option key={account.email} value={account.email}>
-                  {account.email}{account.boundTo && account.boundTo !== editor.name ? ` · 已被「${account.boundTo}」占用` : ""}
+                  {account.email}{account.enabled === false ? " · 已停用" : ""}{account.boundTo && account.boundTo !== editor.name ? ` · 已被「${account.boundTo}」占用` : ""}
                 </option>
               ))}
             </select>
@@ -316,7 +316,7 @@ export default function ClientsPage() {
         {newKey ? <div className="space-y-4"><div className="flex items-center gap-3 rounded-xl bg-[#eaf3e9] p-3 text-[#53765c]"><Check size={18} /><div><div className="text-xs font-medium">{newKey.name}</div><div className="mt-0.5 text-[10px]">已经可以使用这条订阅</div></div></div>
           <FormField label="订阅链接"><textarea readOnly className="field mono min-h-24 break-all text-[10px]" value={newKey.url} onFocus={(event) => event.target.select()} /></FormField>
           <Button variant="primary" icon={copied ? Check : Copy} className="w-full" onClick={() => void copy(newKey.url)}>{copied ? "已复制到剪贴板" : "复制订阅链接"}</Button>
-          <p className="text-center text-[10px] leading-5 text-muted">如果链接泄露，点「吊销」让旧链接立即失效，需要时再「恢复使用」。</p>
+          <p className="text-center text-[10px] leading-5 text-muted">如果链接泄露，点「封禁」：订阅会改下发空白配置清掉客户端节点，并停用绑定的节点账号；需要时再「恢复使用」。</p>
         </div> : null}
       </Dialog>
 
@@ -336,22 +336,28 @@ export default function ClientsPage() {
       <ConfirmDialog
         open={confirm !== null}
         onClose={() => setConfirm(null)}
-        title={confirm?.action === "purge" ? "永久删除这台设备？" : "吊销这把钥匙？"}
+        title={confirm?.action === "purge" ? "永久删除这台设备？" : "封禁这台设备？"}
         description={confirm?.action === "purge"
-          ? `「${confirm?.client.name ?? ""}」的记录会从面板彻底删除，订阅链接立即失效且无法恢复。如果只是暂时停用，请用「吊销」；想保留记录就选它。`
-          : `「${confirm?.client.name ?? ""}」的订阅链接会立即返回 404，之后可以通过「恢复使用」解除吊销。`}
-        confirmText={confirm?.action === "purge" ? "永久删除" : "吊销钥匙"}
+          ? `「${confirm?.client.name ?? ""}」的记录会从面板彻底删除且无法恢复，订阅链接随即 404——对方客户端里的旧节点不会被清掉。想先清空对方节点，请先「封禁」等它更新过再删。绑定的节点账号会一并停用。`
+          : `「${confirm?.client.name ?? ""}」的订阅会改下发空白配置，对方客户端下次更新时节点被整份清掉；绑定的节点账号也会停用（共用账号除外）。之后可通过「恢复使用」解除。`}
+        confirmText={confirm?.action === "purge" ? "永久删除" : "封禁设备"}
         loading={busy}
         onConfirm={async () => {
           if (!confirm) return;
           setBusy(true);
           try {
+            const krNote = (kr: "none" | "shared" | "queued") =>
+              kr === "queued"
+                ? "节点账号停用已排队，约 1 分钟生效"
+                : kr === "shared"
+                  ? "节点账号还有别的设备在用，未停用"
+                  : "未绑定节点账号";
             if (confirm.action === "purge") {
-              await api.deleteClientPermanently(confirm.client.id);
-              notify("success", "设备已永久删除", `${confirm.client.name} · 记录与订阅链接都已失效`);
+              const res = await api.deleteClientPermanently(confirm.client.id);
+              notify("success", "设备已永久删除", `${confirm.client.name} · ${krNote(res.kr)}`);
             } else {
-              await api.revokeClient(confirm.client.id);
-              notify("success", "钥匙已吊销", confirm.client.name);
+              const res = await api.revokeClient(confirm.client.id);
+              notify("success", "设备已封禁", `${confirm.client.name} · 订阅已改下发空白配置 · ${krNote(res.kr)}`);
             }
             setConfirm(null);
             await reload(true);

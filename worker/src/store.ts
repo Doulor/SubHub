@@ -400,11 +400,16 @@ export async function listClients(db: D1Database): Promise<ClientRow[]> {
   return results;
 }
 
-export async function getClientByTokenHash(db: D1Database, hash: string): Promise<ClientRow | null> {
-  return db
-    .prepare("SELECT * FROM clients WHERE token_hash = ? AND revoked_at IS NULL")
-    .bind(hash)
-    .first<ClientRow>();
+export async function getClientByTokenHash(
+  db: D1Database,
+  hash: string,
+  includeRevoked = false,
+): Promise<ClientRow | null> {
+  // includeRevoked 只给订阅输出用：封禁设备要能被认出来，才能下发空白配置覆盖旧节点。
+  const sql = includeRevoked
+    ? "SELECT * FROM clients WHERE token_hash = ?"
+    : "SELECT * FROM clients WHERE token_hash = ? AND revoked_at IS NULL";
+  return db.prepare(sql).bind(hash).first<ClientRow>();
 }
 
 export async function insertClient(
@@ -424,7 +429,7 @@ export async function revokeClient(db: D1Database, id: string): Promise<void> {
 }
 
 /**
- * 永久删除设备记录（不同于吊销）。
+ * 永久删除设备记录（不同于封禁：封禁保留记录，才能继续下发空白配置）。
  * 拉取日志不删，只解除关联：保留历史活跃度又不留悬空外键。
  */
 export async function deleteClientPermanently(db: D1Database, id: string): Promise<void> {
@@ -520,8 +525,9 @@ export async function rotateClientToken(
   tokenHash: string,
   tokenEnc: string | null,
 ): Promise<void> {
+  // 轮换只换链接，不解除封禁：封禁状态只能由 restore 解除（它还要重新启用 kr 账号）。
   await db
-    .prepare("UPDATE clients SET token_hash = ?, token_enc = ?, revoked_at = NULL WHERE id = ?")
+    .prepare("UPDATE clients SET token_hash = ?, token_enc = ? WHERE id = ?")
     .bind(tokenHash, tokenEnc, id)
     .run();
 }
@@ -713,20 +719,65 @@ export async function getKrAccount(db: D1Database, email: string): Promise<KrAcc
   return db.prepare("SELECT * FROM kr_accounts WHERE email = ? AND enabled = 1").bind(email).first<KrAccountRow>();
 }
 
+/** 不看 enabled 取账号行：封禁/恢复排队时要拿已停用账号的 uuid 才能原样重建。 */
+export async function getKrAccountRow(db: D1Database, email: string): Promise<KrAccountRow | null> {
+  return db.prepare("SELECT * FROM kr_accounts WHERE email = ?").bind(email).first<KrAccountRow>();
+}
+
+export async function setKrAccountEnabled(db: D1Database, email: string, enabled: boolean): Promise<void> {
+  await db.prepare("UPDATE kr_accounts SET enabled = ? WHERE email = ?").bind(enabled ? 1 : 0, email).run();
+}
+
+/** 还有没有别的未封禁设备在用这个 kr 账号：共用账号不能因为封一台就停掉。 */
+export async function countOtherActiveClientsWithKrEmail(
+  db: D1Database,
+  email: string,
+  exceptClientId: string,
+): Promise<number> {
+  const row = await db
+    .prepare("SELECT COUNT(*) AS n FROM clients WHERE kr_email = ? AND id != ? AND revoked_at IS NULL")
+    .bind(email, exceptClientId)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+/**
+ * 给 kr agent 排一条账号任务。disable/enable 互相覆盖：还没执行的旧指令先作废，
+ * 免得封禁后马上恢复、agent 却按旧顺序把账号停掉。
+ */
+export async function queueKrTask(
+  db: D1Database,
+  action: "disable" | "enable",
+  email: string,
+  payload: Record<string, unknown> | null = null,
+): Promise<string> {
+  await db
+    .prepare("DELETE FROM kr_tasks WHERE email = ? AND status = 'pending' AND action IN ('disable', 'enable')")
+    .bind(email)
+    .run();
+  const id = crypto.randomUUID();
+  const ts = now();
+  await db
+    .prepare("INSERT INTO kr_tasks (id, action, email, payload, status, created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', ?, ?)")
+    .bind(id, action, email, payload ? JSON.stringify(payload) : null, ts, ts)
+    .run();
+  return id;
+}
+
 export async function upsertKrAccounts(
   db: D1Database,
-  rows: { email: string; uuid: string | null; hy2Password: string | null }[],
+  rows: { email: string; uuid: string | null; hy2Password: string | null; enabled?: boolean }[],
 ): Promise<void> {
   const ts = now();
   const stmts = rows.map((r) =>
     db
       .prepare(
-        `INSERT INTO kr_accounts (email, uuid, hy2_password, enabled, synced_at) VALUES (?, ?, ?, 1, ?)
+        `INSERT INTO kr_accounts (email, uuid, hy2_password, enabled, synced_at) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(email) DO UPDATE SET
            uuid = excluded.uuid, hy2_password = excluded.hy2_password,
-           enabled = 1, synced_at = excluded.synced_at`,
+           enabled = excluded.enabled, synced_at = excluded.synced_at`,
       )
-      .bind(r.email, r.uuid, r.hy2Password, ts),
+      .bind(r.email, r.uuid, r.hy2Password, r.enabled === false ? 0 : 1, ts),
   );
   if (stmts.length) await db.batch(stmts);
 }
